@@ -79,7 +79,7 @@ def test_candidate_validation_requires_confidence_loss_not_empirical_loss(monkey
     assert "confidence SNR loss not bounded within budget" in result["candidates"][0]["rejection_reasons"]
 
 
-def test_numeric_bridge_has_only_two_modes_and_preserves_modules():
+def test_numeric_bridge_preserves_float_modules():
     assert map_numeric_ui_parameters({"链路模式": "SC"}) == {}
     mapped = map_numeric_ui_parameters({"仿真数值模式": "浮点", "定点字长": 18, "定点小数位": 14,
                                        "_fixed_point": {"enable_fixed": True, "modules": {"ofdm.tx.ifft": {"arithmetic_level": "operation"}}}})
@@ -87,6 +87,46 @@ def test_numeric_bridge_has_only_two_modes_and_preserves_modules():
     assert mapped["fixed_point"]["modules"]["ofdm.tx.ifft"]["arithmetic_level"] == "operation"
     with pytest.raises(ValueError):
         map_numeric_ui_parameters({"仿真数值模式": "compare"})
+
+
+@pytest.mark.parametrize("link", ["SC", "SISO-OFDM", "MIMO-OFDM"])
+def test_numeric_bridge_selects_integer_profile_and_keeps_quantization(link):
+    from copy import deepcopy
+    from fixedpoint.config import FixedPointConfig
+    from simulation.fixedpoint_config_bridge import OPERATION_MODULES
+    source = {"链路模式": link, "IQ补偿": "否", "仿真数值模式": "定点",
+              "_fixed_point": {"modules": {
+                  "ofdm.tx.ifft": {"arithmetic_level": "boundary", "enabled": False,
+                                   "output_format": {"word_length": 18, "fractional_length": 14}}
+              }}}
+    original = deepcopy(source)
+    mapped = map_numeric_ui_parameters(source)["fixed_point"]
+    profile = {"SC": "sc-fde", "SISO-OFDM": "ofdm", "MIMO-OFDM": "mimo"}[link]
+    parsed = FixedPointConfig.from_dict(mapped)
+    assert parsed.enable_fixed
+    for name in OPERATION_MODULES[profile]:
+        assert parsed.module_config(name).arithmetic_level == "operation"
+        assert parsed.module_config(name).enabled
+    assert source == original
+    quantized = map_numeric_ui_parameters({"仿真数值模式": "量化仿真", "_fixed_point": mapped})["fixed_point"]
+    assert quantized["enable_fixed"]
+    for name in mapped["modules"]:
+        assert FixedPointConfig.from_dict(quantized).module_config(name).arithmetic_level == "boundary"
+    assert FixedPointConfig.from_dict(quantized).module_config("ofdm.tx.ifft").format().word_length == 18
+
+
+def test_numeric_bridge_enables_integer_ofdm_iq_path():
+    config = map_numeric_ui_parameters({"仿真数值模式": "定点", "链路模式": "SISO-OFDM", "IQ补偿": "是"})["fixed_point"]
+    for name in ("ofdm.rx.iq", "rx.iq.blind", "rx.iq.configured"):
+        assert config["modules"][name]["arithmetic_level"] == "operation"
+
+
+def test_numeric_bridge_recovers_legacy_modes():
+    from simulation.fixedpoint_config_bridge import numeric_mode_from_config
+    assert numeric_mode_from_config({}) == "浮点"
+    assert numeric_mode_from_config({"enable_fixed": True}) == "量化仿真"
+    assert numeric_mode_from_config({"enable_fixed": True, "modules": {
+        "sc.rx.equalizer": {"arithmetic_level": "operation"}}}) == "定点"
 
 
 def test_range_candidate_includes_positive_endpoint_lsb():

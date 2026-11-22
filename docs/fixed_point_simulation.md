@@ -1,7 +1,9 @@
 # 模块级定点仿真
 
-现有浮点链路是 golden reference。只有浮点与定点两种运行模式，开关为
-`PHYParams.fixed_point.enable_fixed`，缺省 `False`。范围分析、比较和格式推荐是分析工具。
+现有浮点链路是 golden reference。底层量化开关为
+`PHYParams.fixed_point.enable_fixed`，缺省 `False`。界面区分浮点、量化仿真和定点，
+后两者均开启此开关，通过模块的 `arithmetic_level` 区分边界量化和内部整数运算。
+范围分析、比较和格式推荐是分析工具。
 
 ## 配置与使用
 
@@ -63,7 +65,21 @@ channel_config = {
 节点格式覆盖模块默认，模块默认覆盖链路默认。相关、SC未缩放变换和LLR有专用起始格式；
 `coverage.json` 输出每个实际模块解析后的格式，不能仅看全局字长推断硬件配置。
 
-界面“参数配置 → 数值精度”只有浮点/定点选择。旧工程默认浮点，模块高级配置随项目保存。
+界面“参数配置 → 数值精度”提供三种选择：
+
+- 浮点：关闭全部定点量化，并隐藏定点格式设置。
+- 量化仿真：保留模块格式和选项，将已配置模块的运算等级改为 `boundary`。
+- 定点：按链路自动开启已支持的主要模块，使用 `operation` 整数内核。
+  OFDM 覆盖 IFFT、FFT、信道估计和均衡；SC 覆盖成形、匹配滤波、同步、估计、均衡和频偏；
+  MIMO 覆盖 IFFT、FFT、信道估计和检测。其余模块按现有配置运行，物理信道默认浮点，
+  LDPC 迭代仍为浮点，因此不是全链路整数实现。
+
+SISO-OFDM 定点模式可直接开启“IQ补偿”，自动启用 `ofdm.rx.iq`、`rx.iq.blind`、
+`rx.iq.configured` 的整数路径，实际执行哪个分支由 IQ 方法和 CFO 配置决定。
+量化仿真和定点模式均显示定点格式设置；范围统计在全部模式下保持可用。
+工程保存界面模式和模块高级配置。没有数值配置的旧工程默认浮点；仅有底层配置时，
+开启量化且没有 `operation` 模块的工程恢复为量化仿真，有 `operation` 模块的恢复为定点。
+旧版显式保存的“定点”选项现在采用新的内部整数运算含义，需要原边界量化行为时请选择“量化仿真”。
 
 ## 独立比较
 
@@ -130,10 +146,16 @@ SC使用真实480点变换，不补到512；SISO保持ortho，MIMO保持原FFT/I
 不隐式加正则项，也不退回浮点pinv。
 
 已支持优先OFDM/SC模块、静态整数延时多径、实测/MIMO FIR、噪声注入和采样量化。
-时变/分数延时信道、PA/IQ自适应算法及星座距离内部求解目前以边界量化接入；请求不支持的
+时变/分数延时信道、PA、SC 自适应 IQ 算法及星座距离内部求解目前以边界量化接入；请求不支持的
 operation明确报错。物理环境随机过程可按配置保留浮点，并在覆盖报告中注明。
-原默认OFDM可启用宽线性IQ联合估计，此路径对应 `ofdm.rx.iq`，会绕过普通Pilot-LS；
-要求普通估计/均衡operation的示例显式关闭IQ补偿，不改变现有工程的默认算法选择。
+OFDM 宽线性 IQ 联合估计对应 `ofdm.rx.iq`，会绕过普通 Pilot-LS；支持内部整数的
+导频 Gram/RHS、带配置正则项的矩阵求解、响应 IFFT/能量窗口/FFT、镜像子载波联合均衡，
+以及公共相位的整数相关、CORDIC、码值相位展开、最小二乘直线拟合与旋转。
+前置盲 IQ 白化通过整数均值/协方差及 2×2 正定矩阵逆平方根实现，已知参数反演也支持整数算术。
+配置生成的常量系数与条件数/残差/IRR 报告可用浮点，诊断不参与信号计算或回退决策。
+正则项按 matrix 格式量化，小于 LSB 时可能为零；量化后奇异矩阵、非正定协方差明确报错，
+不回退浮点求解或额外添加正则项。定点路径的 condition_limit 仅用于报告超限数量，
+不采用浮点路径的标量均衡回退。默认格式仍是起点，低 SNR 或病态信道须单独验证。
 LDPC本期仅clip后LLR量化，显式软输入标记避免{0,1}误识别，迭代内部保留原浮点。
 
 ## PowerShell功能验证
@@ -155,7 +177,7 @@ CLI的 `--operation` 开启对应优先收发模块，物理信道仍保留浮�
 回归测试：
 
 ```powershell
-& $thzPython -B -m pytest fixedpoint/tests simulation/test_fixedpoint_comparison.py simulation/test_fixedpoint_integration.py simulation/test_fixedpoint_receiver.py simulation/test_fixedpoint_transmitter_channel.py thz_sim_ui/test_fixedpoint_ui.py -q
+& $thzPython -B -m pytest fixedpoint/tests simulation/test_fixedpoint_comparison.py simulation/test_fixedpoint_integration.py simulation/test_fixedpoint_receiver.py simulation/test_fixedpoint_iq.py simulation/test_fixedpoint_transmitter_channel.py thz_sim_ui/test_fixedpoint_ui.py -q
 ```
 
 原浮点基线摘要位于 `simulation/fixtures/fixedpoint_float_baseline.json`，包含依赖环境信息。

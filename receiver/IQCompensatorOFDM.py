@@ -7,6 +7,7 @@ from receiver.FixedReceiverSupport import FixedReceiverMixin
 import numpy as np
 
 from channel.IQImbalance import IQImbalance
+from receiver.FixedOFDMIntegration import operation_module
 
 
 def resolve_iq_compensation_method(params, link_mode):
@@ -53,7 +54,41 @@ class ConfiguredRXIQCompensator(FixedReceiverMixin):
         )
 
     def compensate(self, data_dict, *args, **kwargs):
+        if operation_module(self):
+            return self._compensate_fixed(data_dict)
         return self._boundary_dict_call(self._compensate_float, data_dict, *args, **kwargs)
+
+    def _compensate_fixed(self, data_dict):
+        if not self.is_applicable():
+            return data_dict
+        ctx, mid = self.fixed_context, self.fixed_module_id
+        # 仿真配置生成常量系数；信号处理及归一化使用整数内核。
+        _, _, mu, nu = IQImbalance.compute_fid_coefficients(
+            self.params.get("rx_iq_gain_imbalance_db", 0.0),
+            self.params.get("rx_iq_phase_imbalance_deg", 0.0))
+        coefficients = ctx.quantize(np.asarray([mu, nu]), mid, "matrix")
+        powers = np.real(ctx.mul(coefficients, np.conj(coefficients), mid,
+                                 role="product", a_role="matrix", b_role="matrix"))
+        if self.params.get("iq_power_normalize", False):
+            power = ctx.sum(powers, mid, input_role="product")
+            gain = ctx.sqrt(power, mid, role="matrix", input_role="accumulator")
+            coefficients = ctx.div(coefficients, gain, mid, role="matrix", a_role="matrix", b_role="matrix")
+            powers = np.real(ctx.mul(coefficients, np.conj(coefficients), mid,
+                                     role="product", a_role="matrix", b_role="matrix"))
+        denominator = ctx.add(powers[0], -powers[1], mid, role="denominator", a_role="product", b_role="product")
+        if denominator == 0:
+            raise np.linalg.LinAlgError("定点 RX IQ 反演分母量化为零，请增加精度")
+        signal = ctx.quantize(data_dict["signal_stream"], mid, "input")
+        direct = ctx.mul(np.conj(coefficients[0]), signal, mid, role="product", a_role="matrix", b_role="input")
+        image = ctx.mul(coefficients[1], np.conj(signal), mid, role="product", a_role="matrix", b_role="input")
+        numerator = ctx.add(direct, -image, mid, role="accumulator", a_role="product", b_role="product")
+        output = ctx.div(numerator, denominator, mid, a_role="accumulator", b_role="denominator")
+        self.diagnostics = {"mu": coefficients[0], "nu": coefficients[1],
+                            "denominator": float(denominator), "arithmetic": "operation"}
+        ctx.record_coverage(mid, "operation", "Configured constant coefficients; integer normalization/widely-linear inverse")
+        return dict(data_dict, signal_stream=output, signal_length=len(output),
+                    duration_seconds=len(output) / data_dict["sample_rate_Hz"],
+                    iq_compensation_method="configured_inverse", iq_configured_diagnostics=self.diagnostics)
 
     def _compensate_float(self, data_dict):
         if not self.is_applicable():
@@ -115,6 +150,9 @@ class BlindRXIQWhiteningCompensator(FixedReceiverMixin):
         )
 
     def compensate(self, data_dict, *args, **kwargs):
+        if operation_module(self):
+            from receiver.FixedOFDMIntegration import blind_whiten
+            return blind_whiten(self, data_dict)
         return self._boundary_dict_call(self._compensate_float, data_dict, *args, **kwargs)
 
     def _compensate_float(self, data_dict):
@@ -265,6 +303,10 @@ class OFDMWidelyLinearIQCompensator(FixedReceiverMixin):
         return np.fft.fft(truncated)
 
     def _estimate_frame(self, freq_grid, frame_index, frame_num):
+        mid = operation_module(self, "ofdm.rx.channel_estimation")
+        if mid:
+            from receiver.FixedOFDMIntegration import estimate_frame
+            return estimate_frame(self, freq_grid, frame_index, frame_num, mid)
         mirror = self.mirror_indexes
         symbols_per_frame = freq_grid.shape[1] // frame_num
         received_pilots = np.stack([
@@ -333,6 +375,10 @@ class OFDMWidelyLinearIQCompensator(FixedReceiverMixin):
         return direct_list, image_list, estimation_info
 
     def _equalize_frame(self, received, direct, image):
+        mid = operation_module(self, "ofdm.rx.equalizer")
+        if mid:
+            from receiver.FixedOFDMIntegration import equalize_frame
+            return equalize_frame(self, received, direct, image, mid)
         mirror = self.mirror_indexes
         equalized = np.zeros_like(received)
         processed = np.zeros(self.n_subcarriers, dtype=bool)
@@ -380,14 +426,18 @@ class OFDMWidelyLinearIQCompensator(FixedReceiverMixin):
         }
 
     def compensate(self, freq_grid, frame_num):
-        self._boundary_only("widely-linear IQ estimation/matrix inversion is boundary-only")
         freq_grid = self._fq(freq_grid, role="input")
         output, direct, image, diagnostics = self._compensate_float(freq_grid, frame_num)
         output = self._fq(output)
         if self._fixed_enabled():
-            direct = [self._fq(x, role="coefficient") for x in direct]
-            image = [self._fq(x, role="coefficient") for x in image]
-            self.fixed_context.record_coverage(self.fixed_module_id, "boundary", "widely-linear float solve with input/output quantization")
+            role = "matrix" if operation_module(self, "ofdm.rx.channel_estimation") else "coefficient"
+            direct = [self._fq(x, role=role) for x in direct]
+            image = [self._fq(x, role=role) for x in image]
+            integer = bool(operation_module(self, "ofdm.rx.channel_estimation")
+                           and operation_module(self, "ofdm.rx.equalizer"))
+            self.fixed_context.record_coverage(self.fixed_module_id, "operation" if integer else "boundary",
+                                               "Widely-linear integer estimation/equalization" if integer
+                                               else "Mixed/boundary widely-linear IQ; see estimation/equalizer coverage")
         return output, direct, image, diagnostics
 
     def _compensate_float(self, freq_grid, frame_num):

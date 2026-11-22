@@ -1,4 +1,5 @@
 from receiver.FixedReceiverSupport import FixedReceiverMixin
+from receiver.FixedOFDMIntegration import operation_module, track_common_phase
 import numpy as np
 import matplotlib.pyplot as plt
 from params.PHYParams import PHYParams
@@ -366,6 +367,9 @@ class RxOFDMProcesser(FixedReceiverMixin):
 
     def _track_equalized_common_phase(self, eq_grid):
         """利用补偿后的块导频跟踪每帧残余公共相位。"""
+        mid = operation_module(self.iq_ofdm_compensator, "ofdm.rx.equalizer") if self.iq_ofdm_compensator else None
+        if mid:
+            return track_common_phase(self, eq_grid, mid)
         pilot_syms = np.asarray(sorted(self.pilot_indexes), dtype=float)
         tracked = np.array(eq_grid, copy=True)
         for frame_index in range(self.frame_num):
@@ -434,13 +438,6 @@ class RxOFDMProcesser(FixedReceiverMixin):
 
         # ———— 3. 宽线性联合均衡，或传统 Pilot-LS 均衡 ————
         if self.iq_ofdm_compensator is not None:
-            # These legacy algorithms perform a widely-linear matrix fit and
-            # polyfit phase tracking. Reject an operation request on either
-            # composite submodule instead of silently bypassing its switch.
-            self._boundary_only("widely-linear IQ path and polyfit phase tracking are boundary-only; disable IQ compensation for integer Pilot-LS/ZF",
-                                "ofdm.rx.channel_estimation")
-            self._boundary_only("widely-linear IQ path and polyfit phase tracking are boundary-only; disable IQ compensation for integer Pilot-LS/ZF",
-                                "ofdm.rx.equalizer")
             eq_grid, H_est_list, _, diagnostics = (
                 self.iq_ofdm_compensator.compensate(freq_grid, self.frame_num)
             )
@@ -448,14 +445,18 @@ class RxOFDMProcesser(FixedReceiverMixin):
             if self._fixed_enabled("ofdm.rx.equalizer"):
                 eq_grid = self.fixed_context.quantize(eq_grid, "ofdm.rx.equalizer",
                                                      node="ofdm.rx.equalizer.iq_path_output")
-                self.fixed_context.record_coverage("ofdm.rx.equalizer", "boundary",
-                                                   "delegated widely-linear float solve/polyfit with boundary output quantization")
+                level = "operation" if operation_module(self.iq_ofdm_compensator, "ofdm.rx.equalizer") else "boundary"
+                self.fixed_context.record_coverage("ofdm.rx.equalizer", level,
+                                                   "Widely-linear IQ equalization and common phase tracking")
             if self._fixed_enabled("ofdm.rx.channel_estimation"):
                 H_est_list = [self.fixed_context.quantize(H, "ofdm.rx.channel_estimation") for H in H_est_list]
-                self.fixed_context.record_coverage("ofdm.rx.channel_estimation", "boundary",
-                                                   "IQ module performs channel fit; only reported CSI converted at this module boundary")
+                level = "operation" if operation_module(self.iq_ofdm_compensator, "ofdm.rx.channel_estimation") else "boundary"
+                self.fixed_context.record_coverage("ofdm.rx.channel_estimation", level,
+                                                   "Widely-linear IQ effective channel estimation")
+            estimation_mid = operation_module(self.iq_ofdm_compensator, "ofdm.rx.channel_estimation")
             h_est_list = [
-                np.fft.ifft(response)[:self.channel_estimation_taps]
+                (self.fixed_context.fft(response, estimation_mid, inverse=True, input_role="output")
+                 if estimation_mid else np.fft.ifft(response))[:self.channel_estimation_taps]
                 for response in H_est_list
             ]
             self.H_est_per_subframe = H_est_list

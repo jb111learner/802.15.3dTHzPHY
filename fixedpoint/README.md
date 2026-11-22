@@ -1,6 +1,6 @@
 # 模块级定点仿真基础包
 
-只有两种仿真模式：`fixed_point.enable_fixed=False` 是现有浮点路径，`True` 开启模块配置。范围观察由独立的 `range_analysis.enabled` 控制。比较和格式推荐是辅助工具。
+底层 `fixed_point.enable_fixed=False` 是现有浮点路径，`True` 开启模块配置。界面提供浮点、量化仿真和定点三种选择：量化仿真使用 `boundary`，定点按链路启用已支持主要模块的 `operation` 整数内核，其余模块仍按覆盖报告标注。范围观察由独立的 `range_analysis.enabled` 控制。比较和格式推荐是辅助工具。
 
 ```python
 from fixedpoint import FixedPointContext, recommend_qformats

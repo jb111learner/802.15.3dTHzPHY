@@ -88,7 +88,11 @@ def test_operation_chain_uses_integer_kernels(mode, modules):
     values["sample_length"] = (46080 if mode == "ofdm" else 48960 if mode == "sc-fde" else 512) // 4
     values["enable_iq_compensation"] = False
     params.update(**values)
-    cfg = {"enable_fixed": True, "modules": {name: {"arithmetic_level": "operation"} for name in modules}}
+    from simulation.fixedpoint_config_bridge import map_numeric_ui_parameters
+    cfg = map_numeric_ui_parameters({
+        "仿真数值模式": "定点", "IQ补偿": "否",
+        "链路模式": {"ofdm": "SISO-OFDM", "sc-fde": "SC", "mimo": "MIMO-OFDM"}[mode],
+    })["fixed_point"]
     with contextlib.redirect_stdout(io.StringIO()):
         result = run_float_fixed_comparison(params, cfg, {"seed": 7, "range_analysis": False})
     assert result["fixed"]["ber"] == 0

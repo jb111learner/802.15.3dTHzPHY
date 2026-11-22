@@ -121,7 +121,9 @@ class ParameterConfigPage(WorkbenchPage):
         self.enable_ch_est.setCurrentText("是")
 
         self.seed_strategy = combo(["固定种子", "递增种子", "时间种子"])
-        self.numeric_mode = combo(["浮点", "定点"])
+        self.numeric_mode = combo(["浮点", "量化仿真", "定点"])
+        self.numeric_mode_note = QLabel()
+        self.numeric_mode_note.setWordWrap(True)
         self.fixed_word_length = spin(2, 62, 16)
         self.fixed_fractional_length = spin(0, 61, 12)
         self.fixed_rounding = combo(["nearest_even", "nearest_away", "toward_zero", "floor", "ceil"])
@@ -182,6 +184,7 @@ class ParameterConfigPage(WorkbenchPage):
         )
         numeric_group = make_form_group("数值精度", [
             ("仿真数值模式", self.numeric_mode),
+            ("模式说明", self.numeric_mode_note),
             ("定点字长", self.fixed_word_length),
             ("定点小数位", self.fixed_fractional_length),
             ("舍入规则", self.fixed_rounding),
@@ -307,10 +310,18 @@ class ParameterConfigPage(WorkbenchPage):
             self._refresh_guard = False
 
     def _update_fixed_visibility(self) -> None:
-        is_fixed = self.numeric_mode.currentText() == "定点"
+        mode = self.numeric_mode.currentText()
+        is_fixed = mode != "浮点"
         for editor in (self.fixed_word_length, self.fixed_fractional_length,
                        self.fixed_rounding, self.fixed_saturation):
             self._numeric_form.setRowVisible(editor, is_fixed)
+        self.numeric_mode_note.setText({
+            "浮点": "使用原浮点链路。",
+            "量化仿真": "模块边界量化，内部使用浮点运算。",
+            "定点": "按链路启用已支持模块的整数内核（变换、滤波、同步或估计/均衡）。"
+                    "其余模块仍为边界量化或浮点，物理信道默认浮点，LDPC 迭代仍为浮点。"
+                    "SISO-OFDM 支持整数 IQ 联合补偿和相位跟踪；不支持的整数配置会报错。",
+        }[mode])
 
     def _collect_params(self) -> dict:
         """收集所有当前参数值"""
@@ -715,7 +726,8 @@ class ParameterConfigPage(WorkbenchPage):
         self._fixed_extra = deepcopy(params.get("_fixed_point", params.get("fixed_point", {})))
         numeric = self._fixed_extra
         fmt = numeric.get("default_format", {})
-        self.numeric_mode.setCurrentText(params.get("仿真数值模式", "定点" if numeric.get("enable_fixed", False) else "浮点"))
+        from simulation.fixedpoint_config_bridge import numeric_mode_from_config
+        self.numeric_mode.setCurrentText(params.get("仿真数值模式", numeric_mode_from_config(numeric)))
         self.fixed_word_length.setValue(int(params.get("定点字长", fmt.get("word_length", 16))))
         self.fixed_fractional_length.setMaximum(self.fixed_word_length.value() - 1)
         self.fixed_fractional_length.setValue(int(params.get("定点小数位", fmt.get("fractional_length", 12))))

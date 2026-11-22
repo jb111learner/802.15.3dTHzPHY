@@ -1134,10 +1134,16 @@ class BackendService(QObject):
             mapped_params['SNRdB'] = float(ui_params['SNR'])
 
         from simulation.fixedpoint_config_bridge import map_numeric_ui_parameters
-        mapped_params.update(map_numeric_ui_parameters(ui_params))
+        mapped_params.update(map_numeric_ui_parameters(ui_params, mapped_params))
         return mapped_params
 
     def run_simulation(self, params: dict = None, project_folder: str = None) -> None:
+        if params:
+            try:
+                mapped_params = BackendService.map_ui_params_to_phy_params(params)
+            except (ValueError, TypeError) as exc:
+                self.message_emitted.emit(f"参数配置错误：{exc}")
+                return
         if params and '工程名称' in params:
             project_name = params['工程名称']
             if project_name.strip():
@@ -1154,7 +1160,6 @@ class BackendService(QObject):
         self._state.phase = '运行中'
         self._state.progress = 0
         if params:
-            mapped_params = BackendService.map_ui_params_to_phy_params(params)
             print("映射后的PHY参数：", mapped_params)
             sm = SimulationManager(base_params=PHYParams())
             sm.set_control_params(mapped_params)

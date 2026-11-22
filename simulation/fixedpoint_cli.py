@@ -10,14 +10,7 @@ from fixedpoint import FixedPointConfig, recommend_qformats
 from .SimulationManager import SimulationManager
 from .fixedpoint_comparison import run_float_fixed_comparison, run_comparison_sweep
 from .fixedpoint_report import save_fixedpoint_report, write_json
-
-
-OPERATION_MODULES = {
-    "ofdm": ["ofdm.tx.ifft", "ofdm.rx.fft", "ofdm.rx.channel_estimation", "ofdm.rx.equalizer"],
-    "sc-fde": ["sc.tx.pulse_shaping", "sc.rx.matched_filter", "sc.rx.coarse_sync",
-               "sc.rx.fine_sync", "sc.rx.channel_estimation", "sc.rx.equalizer", "sc.rx.cfo"],
-    "mimo": ["mimo.tx.ifft", "mimo.rx.fft", "mimo.rx.channel_estimation", "mimo.rx.detector"],
-}
+from .fixedpoint_config_bridge import OPERATION_MODULES
 
 
 def demo_params(link="ofdm", snr=30., seed=2026):
