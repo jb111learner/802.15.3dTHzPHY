@@ -180,16 +180,17 @@ class ParameterConfigPage(WorkbenchPage):
                 ("随机种子策略", self.seed_strategy),
             ])
         )
-        self.add_left_widget(
-            make_form_group("数值精度", [
-                ("仿真数值模式", self.numeric_mode),
-                ("定点字长", self.fixed_word_length),
-                ("定点小数位", self.fixed_fractional_length),
-                ("舍入规则", self.fixed_rounding),
-                ("溢出饱和", self.fixed_saturation),
-                ("范围统计", self.range_statistics),
-            ])
-        )
+        numeric_group = make_form_group("数值精度", [
+            ("仿真数值模式", self.numeric_mode),
+            ("定点字长", self.fixed_word_length),
+            ("定点小数位", self.fixed_fractional_length),
+            ("舍入规则", self.fixed_rounding),
+            ("溢出饱和", self.fixed_saturation),
+            ("范围统计", self.range_statistics),
+        ])
+        self._numeric_form = numeric_group.layout()
+        self.add_left_widget(numeric_group)
+        self.numeric_mode.currentTextChanged.connect(self._update_fixed_visibility)
 
         # =================================================================
         # 右侧 — 四大信息区块
@@ -294,6 +295,7 @@ class ParameterConfigPage(WorkbenchPage):
 
     def _refresh_all(self) -> None:
         """立即刷新（初始化时调用）"""
+        self._update_fixed_visibility()
         self._refresh_guard = True
         try:
             p = self._collect_params()
@@ -303,6 +305,12 @@ class ParameterConfigPage(WorkbenchPage):
             self._refresh_frame_structure(p)
         finally:
             self._refresh_guard = False
+
+    def _update_fixed_visibility(self) -> None:
+        is_fixed = self.numeric_mode.currentText() == "定点"
+        for editor in (self.fixed_word_length, self.fixed_fractional_length,
+                       self.fixed_rounding, self.fixed_saturation):
+            self._numeric_form.setRowVisible(editor, is_fixed)
 
     def _collect_params(self) -> dict:
         """收集所有当前参数值"""
