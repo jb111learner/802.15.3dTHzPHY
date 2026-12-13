@@ -2,6 +2,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
+import pytest
 
 from thz_sim_ui.pages.parameter_config_page import ParameterConfigPage
 from thz_sim_ui.services.backend import BackendService
@@ -64,4 +65,20 @@ def test_integer_iq_mode_roundtrip():
     page.set_all_parameters({"仿真数值模式": "定点", "链路模式": "SISO-OFDM", "IQ补偿": "是"})
     config = BackendService.map_ui_params_to_phy_params(page.get_all_parameters())["fixed_point"]
     assert config["modules"]["ofdm.rx.iq"]["arithmetic_level"] == "operation"
+    page.close()
+
+
+@pytest.mark.parametrize("link", ["SC", "SISO-OFDM", "MIMO-OFDM"])
+def test_integer_modem_decoder_profile_survives_ui_roundtrip(link):
+    app = QApplication.instance() or QApplication([])
+    page = ParameterConfigPage()
+    page.set_all_parameters({"仿真数值模式": "定点", "链路模式": link})
+    saved = page.get_all_parameters()
+    page.set_all_parameters(saved)
+    modules = BackendService.map_ui_params_to_phy_params(page.get_all_parameters())["fixed_point"]["modules"]
+    for module in ("tx.modulator", "rx.demodulator", "ldpc.decoder"):
+        assert modules[module]["arithmetic_level"] == "operation"
+    page.numeric_mode.setCurrentText("量化仿真")
+    mapped = BackendService.map_ui_params_to_phy_params(page.get_all_parameters())
+    assert all(value["arithmetic_level"] == "boundary" for value in mapped["fixed_point"]["modules"].values())
     page.close()

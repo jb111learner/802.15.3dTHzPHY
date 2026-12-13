@@ -551,6 +551,7 @@ class LDPCCoder:
         *,
         input_is_soft: bool = False,
         llr_preprocessed: bool = False,
+        fixed_context=None,
     ) -> Tuple[np.ndarray, dict]:
         llrs = np.asarray(llrs).ravel()
         used_hard_fallback = bool(not input_is_soft and np.all(np.isin(llrs, [0, 1])))
@@ -574,8 +575,16 @@ class LDPCCoder:
         success_blocks = []
         failed_blocks = []
 
+        from fixedpoint.context import FixedPointContext
+        ctx = fixed_context if fixed_context is not None else FixedPointContext.from_params(self.params)
+        integer = ctx.module_enabled("ldpc.decoder") and ctx.arithmetic_level("ldpc.decoder") == "operation"
+
         for block_idx, block_llrs in enumerate(blocks):
-            hard_bits, posterior, used_iter, success = self._decode_block(block_llrs)
+            if integer:
+                from fixedpoint.kernels.ldpc import decode_block
+                hard_bits, posterior, used_iter, success = decode_block(self, block_llrs, ctx)
+            else:
+                hard_bits, posterior, used_iter, success = self._decode_block(block_llrs)
             syndrome_weight = int(np.sum(self.syndrome(hard_bits)))
             decoded_blocks.append(hard_bits[self.info_positions])
             iterations.append(int(used_iter))
@@ -615,6 +624,7 @@ class LDPCCoder:
             "failed_blocks": failed_blocks,
             "syndrome_weights": syndrome_weights,
             "decode_success": len(failed_blocks) == 0,
+            "ldpc_internal_arithmetic": "operation" if integer else "float",
         }
         return decoded_bits, debug
 

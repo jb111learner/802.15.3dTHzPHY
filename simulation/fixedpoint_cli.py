@@ -1,4 +1,4 @@
-"""数值仿真与分析命令入口；运行模式仍只有浮点/定点。"""
+"""数值仿真与分析命令入口；--operation 启用数字基带整数预设。"""
 import argparse
 import json
 from pathlib import Path
@@ -64,6 +64,9 @@ def main(argv=None):
     if args.enable_fixed is not None:
         config["enable_fixed"] = args.enable_fixed
     if args.operation:
+        if args.enable_fixed is False:
+            parser.error("--operation cannot be combined with --float")
+        config["enable_fixed"] = True
         modules = config.setdefault("modules", {})
         for name in OPERATION_MODULES[args.link]:
             modules.setdefault(name, {})["arithmetic_level"] = "operation"

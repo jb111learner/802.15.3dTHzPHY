@@ -2,12 +2,18 @@
 from copy import deepcopy
 
 
+COMMON_OPERATION_MODULES = ("tx.modulator", "rx.demodulator", "ldpc.decoder")
+
 OPERATION_MODULES = {
-    "ofdm": ("ofdm.tx.ifft", "ofdm.rx.fft", "ofdm.rx.channel_estimation", "ofdm.rx.equalizer"),
+    "ofdm": ("ofdm.tx.ifft", "ofdm.rx.fft", "ofdm.rx.channel_estimation", "ofdm.rx.equalizer",
+             "sc.rx.coarse_sync", "sc.rx.fine_sync", "sc.rx.cfo", "rx.noise_estimator"),
     "sc-fde": ("sc.tx.pulse_shaping", "sc.rx.matched_filter", "sc.rx.coarse_sync",
-               "sc.rx.fine_sync", "sc.rx.channel_estimation", "sc.rx.equalizer", "sc.rx.cfo"),
-    "mimo": ("mimo.tx.ifft", "mimo.rx.fft", "mimo.rx.channel_estimation", "mimo.rx.detector"),
+               "sc.rx.fine_sync", "sc.rx.channel_estimation", "sc.rx.equalizer", "sc.rx.cfo", "rx.noise_estimator"),
+    "mimo": ("mimo.tx.ifft", "mimo.rx.fft", "mimo.rx.channel_estimation", "mimo.rx.detector",
+             "mimo.rx.synchronization", "mimo.rx.cfo", "mimo.rx.iq", "mimo.rx.layer_scale",
+             "mimo.rx.noise_estimator"),
 }
+OPERATION_MODULES = {link: COMMON_OPERATION_MODULES + modules for link, modules in OPERATION_MODULES.items()}
 
 
 def numeric_mode_from_config(config):

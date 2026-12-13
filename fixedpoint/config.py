@@ -101,6 +101,13 @@ class FixedPointConfig:
             formats["output"] = role_format(32, 12)
         if module_id == "ldpc.llr":
             formats["output"] = role_format(8, 2)
+        if module_id == "rx.demodulator":
+            formats["difference"] = role_format(32, 12)
+            formats["output"] = role_format(32, 12)
+        if module_id == "ldpc.decoder":
+            formats.update(input=role_format(8, 2), message=role_format(8, 2),
+                           posterior=role_format(16, 2), accumulator=role_format(16, 2),
+                           output=role_format(16, 2))
         enabled, level, options = True, "boundary", {}
         # 父级和精确模块配置由短到长覆盖。
         matches = sorted((name for name in self.modules

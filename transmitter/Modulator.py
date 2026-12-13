@@ -289,13 +289,16 @@ class THzModulator(FixedPointMixin):
 
     def modulate(self, data_dict):
         """主调制函数（修正版）"""
-        self.fixed_context.require_boundary("tx.modulator", "constellation generation supports boundary quantization only")
         self._verification_data(data_dict)
         bits = data_dict["signal_stream"]
         if not np.all(np.isin(bits, [0, 1])):
             raise ValueError("输入必须是二进制比特数组（0/1）")
         
-        if self.MCS == 2:
+        integer = self.enable_fixed and self.fixed_context.arithmetic_level("tx.modulator") == "operation"
+        if integer:
+            from fixedpoint.kernels.modem import modulate
+            symbols_modulated = modulate(bits, self.params, self.fixed_context)
+        elif self.MCS == 2:
             symbols_modulated = self._apsk_modulate(bits)
         elif self.MCS == 0:
             symbols_modulated = self._dbpsk_modulate(bits)
@@ -316,16 +319,17 @@ class THzModulator(FixedPointMixin):
                 raise ValueError(f"不支持的NCBPS：{self.NCBPS}")
 
         # pi2_rotation=False 时去除逐符号 pi/2 旋转（DBPSK 本身无旋转）。
-        if not bool(self.params.get("pi2_rotation", True)) and self.MCS != 0:
+        if not integer and not bool(self.params.get("pi2_rotation", True)) and self.MCS != 0:
             symbols_modulated = (
                 np.asarray(symbols_modulated, dtype=np.complex128)
                 * np.exp(-1j * np.pi * np.arange(len(symbols_modulated)) / 2)
             )
             
-        symbols_modulated = self._fq(symbols_modulated, node="tx.modulator.output")
-        self.fixed_context.record_coverage(
-            "tx.modulator", "boundary" if self.enable_fixed else "float"
-        )
+        if not integer:
+            symbols_modulated = self._fq(symbols_modulated, node="tx.modulator.output")
+            self.fixed_context.record_coverage(
+                "tx.modulator", "boundary" if self.enable_fixed else "float"
+            )
         result_dict = {
             "signal_stream": symbols_modulated,
             "sample_rate_Hz": self.sample_rate,

@@ -95,6 +95,7 @@ class Decoder(FixedReceiverMixin):
                 bits_encoded, debug = self.decoder.decode(
                     quantized, original_bit_len=int(self.bit_length),
                     input_is_soft=True, llr_preprocessed=True,
+                    fixed_context=ctx,
                 )
                 debug.update({
                     "used_hard_fallback": hard_fallback,
@@ -102,15 +103,15 @@ class Decoder(FixedReceiverMixin):
                     "llr_clipping_count": int(np.count_nonzero(raw != clipped)),
                     "llr_zero_count": int(np.count_nonzero(quantized == 0)),
                     "llr_sign_change_count": int(np.count_nonzero(np.sign(clipped) != np.sign(quantized))),
-                    "fixed_scope": "llr_input_quantized",
-                    "ldpc_internal_arithmetic": "float",
+                    "fixed_scope": ("integer_iterations" if debug["ldpc_internal_arithmetic"] == "operation"
+                                    else "llr_input_quantized"),
                 })
-                ctx.record_coverage("ldpc.llr", "boundary", "input clipping then quantization; LDPC iterations stay float")
+                ctx.record_coverage("ldpc.llr", "boundary", "input clipping then quantization; see ldpc.decoder for iteration arithmetic")
             else:
                 if data_dict.get("input_is_soft") is True:
-                    bits_encoded, debug = self.decoder.decode(llr, original_bit_len=int(self.bit_length), input_is_soft=True)
+                    bits_encoded, debug = self.decoder.decode(llr, original_bit_len=int(self.bit_length), input_is_soft=True, fixed_context=ctx)
                 else:
-                    bits_encoded, debug = self.decoder.decode(llr, original_bit_len=int(self.bit_length))
+                    bits_encoded, debug = self.decoder.decode(llr, original_bit_len=int(self.bit_length), fixed_context=ctx)
                 if ctx is not None:
                     ctx.observe("ldpc.llr.raw", llr)
                     if self.decoder.llr_clip > 0:

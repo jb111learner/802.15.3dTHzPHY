@@ -70,9 +70,11 @@ channel_config = {
 - 浮点：关闭全部定点量化，并隐藏定点格式设置。
 - 量化仿真：保留模块格式和选项，将已配置模块的运算等级改为 `boundary`。
 - 定点：按链路自动开启已支持的主要模块，使用 `operation` 整数内核。
-  OFDM 覆盖 IFFT、FFT、信道估计和均衡；SC 覆盖成形、匹配滤波、同步、估计、均衡和频偏；
-  MIMO 覆盖 IFFT、FFT、信道估计和检测。其余模块按现有配置运行，物理信道默认浮点，
-  LDPC 迭代仍为浮点，因此不是全链路整数实现。
+  三种链路均覆盖星座映射、软解调和 LDPC Min-Sum 迭代。
+  OFDM 覆盖 IFFT、FFT、同步、频偏、噪声估计、信道估计和均衡；SC 覆盖成形、匹配滤波、
+  同步、估计、噪声估计、均衡和频偏；MIMO 覆盖 IFFT、FFT、同步、频偏、已知参数 IQ、
+  噪声估计、层缩放、信道估计和检测。各可选功能只有实际执行时才进入覆盖报告。
+  物理信道默认浮点，SC 自适应 IQ 和前导构造等仍按覆盖报告标注，不宣称全链路整数实现。
 
 SISO-OFDM 定点模式可直接开启“IQ补偿”，自动启用 `ofdm.rx.iq`、`rx.iq.blind`、
 `rx.iq.configured` 的整数路径，实际执行哪个分支由 IQ 方法和 CFO 配置决定。
@@ -146,7 +148,7 @@ SC使用真实480点变换，不补到512；SISO保持ortho，MIMO保持原FFT/I
 不隐式加正则项，也不退回浮点pinv。
 
 已支持优先OFDM/SC模块、静态整数延时多径、实测/MIMO FIR、噪声注入和采样量化。
-时变/分数延时信道、PA、SC 自适应 IQ 算法及星座距离内部求解目前以边界量化接入；请求不支持的
+时变/分数延时信道、PA、SC 自适应 IQ 算法目前以边界量化接入；请求不支持的
 operation明确报错。物理环境随机过程可按配置保留浮点，并在覆盖报告中注明。
 OFDM 宽线性 IQ 联合估计对应 `ofdm.rx.iq`，会绕过普通 Pilot-LS；支持内部整数的
 导频 Gram/RHS、带配置正则项的矩阵求解、响应 IFFT/能量窗口/FFT、镜像子载波联合均衡，
@@ -156,18 +158,31 @@ OFDM 宽线性 IQ 联合估计对应 `ofdm.rx.iq`，会绕过普通 Pilot-LS；�
 正则项按 matrix 格式量化，小于 LSB 时可能为零；量化后奇异矩阵、非正定协方差明确报错，
 不回退浮点求解或额外添加正则项。定点路径的 condition_limit 仅用于报告超限数量，
 不采用浮点路径的标量均衡回退。默认格式仍是起点，低 SNR 或病态信道须单独验证。
-LDPC本期仅clip后LLR量化，显式软输入标记避免{0,1}误识别，迭代内部保留原浮点。
+`tx.modulator` 使用量化后的星座 ROM、整数索引与 I/Q 交换/符号翻转；支持 DBPSK、
+BPSK、QPSK、8PSK、16/64/256QAM 及配置的 APSK。常量 ROM 生成允许浮点，不依赖输入信号。
+`rx.demodulator` 使用整数去旋转、距离平方、最小值、LLR 差值和整数除法；DBPSK 使用差分相关。
+从接收机传入噪声方差时直接使用整数缩放，不先执行浮点平方根。
+噪声方差小于可表示精度时显式下限为该角色的 1 LSB，`noise_floor_count` 记录此事件。
+软解调 `difference/output` 起始格式为 W/F=32/12；其它角色继承模块配置。
+
+`ldpc.llr` 仍负责 clip 后 LLR 量化，显式软输入标记避免 {0,1} 误识别。
+`ldpc.decoder` 的 operation 分支实现 flooding Min-Sum/Normalized Min-Sum 整数迭代，
+输入及消息默认 W/F=8/2，后验与逐次累加器默认 16/2；系数、消息、后验和累加器可分别覆盖。
+零消息的符号约定为正，最小值允许为零；各次加法、消息转换和归一化执行舍入/溢出策略。
+外信息从限幅前的累加值扣除对应校验消息，再执行消息限幅；综合校验与早停仍为 GF(2) 逻辑。
+仅开启 enable_fixed 而不配置 operation 时保留原边界量化行为和浮点迭代。
+上述格式只是起点，尚未经低 BER、最小位宽或全部调制/信道组合性能确认。
 
 ## PowerShell功能验证
 
-当前依赖完整的解释器为：
+使用项目的 thz 环境：
 
 ```powershell
-$thzPython = 'D:\Users\Leezzey\anaconda3\envs\thz\python.exe'
-& $thzPython -B -m simulation.fixedpoint_cli run --link ofdm --float --range-analysis
-& $thzPython -B -m simulation.fixedpoint_cli compare --link ofdm --operation --snr 30
-& $thzPython -B -m simulation.fixedpoint_cli compare --link sc-fde --operation --snr 30
-& $thzPython -B -m simulation.fixedpoint_cli compare --link mimo --operation --snr 30
+conda activate thz
+python -B -m simulation.fixedpoint_cli run --link ofdm --float --range-analysis
+python -B -m simulation.fixedpoint_cli compare --link ofdm --operation --snr 30
+python -B -m simulation.fixedpoint_cli compare --link sc-fde --operation --snr 30
+python -B -m simulation.fixedpoint_cli compare --link mimo --operation --snr 30
 ```
 
 CLI使用一帧16QAM与工程LDPC(64,32)演示配置。实际工程请通过PHYParams传入正式参数。
@@ -177,10 +192,15 @@ CLI的 `--operation` 开启对应优先收发模块，物理信道仍保留浮�
 回归测试：
 
 ```powershell
-& $thzPython -B -m pytest fixedpoint/tests simulation/test_fixedpoint_comparison.py simulation/test_fixedpoint_integration.py simulation/test_fixedpoint_receiver.py simulation/test_fixedpoint_iq.py simulation/test_fixedpoint_transmitter_channel.py thz_sim_ui/test_fixedpoint_ui.py -q
+python -B -m pytest fixedpoint/tests simulation/test_fixedpoint_comparison.py simulation/test_fixedpoint_integration.py simulation/test_fixedpoint_receiver.py simulation/test_fixedpoint_iq.py simulation/test_fixedpoint_transmitter_channel.py simulation/test_fixedpoint_modem_ldpc.py thz_sim_ui/test_fixedpoint_ui.py -q
 ```
 
 原浮点基线摘要位于 `simulation/fixtures/fixedpoint_float_baseline.json`，包含依赖环境信息。
+原文件来自 Python 3.10.20 / NumPy 2.2.5；当前 thz 为 Python 3.11.16 / NumPy 1.26.4。
+在当前环境用 git 源码导入器加载原始提交 `839a1d8` 的收发机、信道、参数及工具代码，
+生成独立的 `fixedpoint_float_baseline_py311_np126.json`，保留原文件不变。
+原始提交的三条发射波形与当前浮点代码逐字节一致，但均不匹配旧环境哈希。
+精确摘要测试按记录的 Python/NumPy/platform 选择基线；无匹配基线时明确 skip，不能用当前实现重录来掩盖回归。
 
 已执行新增功能与相关回归，覆盖三条浮点摘要、内部定点链路、真实CFO、Qt配置往返及报告导出。
 另有既有测试预期与原代码不一致：`test_tdl_channel.py` / `test_measured_channel_resampling.py`

@@ -377,12 +377,16 @@ class THzDemodulator(FixedReceiverMixin):
 
         return np.vstack(llrs).T.reshape(-1)
 
-    def demodulate(self, rx_symbols_dict, sigma):
+    def demodulate(self, rx_symbols_dict, sigma, *, noise_variance=None):
         self._verification_data(rx_symbols_dict)
-        self._boundary_only("max-log constellation distance arithmetic is not yet implemented")
         rx_symbols = rx_symbols_dict["signal_stream"]
-        rx_symbols = self._fq(rx_symbols, role="input")
-        if self.MCS == 0:
+        integer = self._fixed_enabled() and self.fixed_context.arithmetic_level(self.fixed_module_id) == "operation"
+        if not integer:
+            rx_symbols = self._fq(rx_symbols, role="input")
+        if integer:
+            from fixedpoint.kernels.modem import demodulate
+            llr = demodulate(rx_symbols, sigma, self.params, self.fixed_context, noise_variance)
+        elif self.MCS == 0:
             llr = self._dbpsk_demodulate(rx_symbols, sigma)
         elif self.MCS == 2:
             llr = self._apsk_demodulate(rx_symbols, sigma)
@@ -402,11 +406,11 @@ class THzDemodulator(FixedReceiverMixin):
             else:
                 raise ValueError(f"不支持的NCBPS：{self.NCBPS}")
         
-        if np.isclose(self.Rate, 13/16):
+        if not integer and np.isclose(self.Rate, 13/16):
             llr = llr / 2
-        # LDPC LLR is quantized after its clipping in Decoder, not here.
+        # Decoder applies its own LLR clipping and input format conversion.
         self._watch(llr, "ldpc.llr.raw")
-        if self._fixed_enabled():
+        if self._fixed_enabled() and not integer:
             self.fixed_context.record_coverage(self.fixed_module_id, "boundary", "constellation input quantized; LLR output clipping/quantization in Decoder")
 
         if len(llr) != self.bit_length:

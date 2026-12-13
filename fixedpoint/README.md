@@ -54,6 +54,12 @@ candidates = recommend_qformats(report)
 
 SC 粗/细同步、信道估计及均衡默认输出为 `32/12`；LDPC LLR 默认输出为 `8/2`。这些只是可运行的初始配置，**尚未证明为最优或通过链路性能门限**。可以通过模块的 `formats.{role}` 或 `{role}_format` 覆盖。模块配置按 ID 层级继承，例如 `channel` 的配置适用于 `channel.awgn`。
 
+`tx.modulator` 支持整数 ROM 映射及四分之一周旋转；`rx.demodulator` 支持整数距离、最小值、
+LLR 归一化和 DBPSK 差分相关，差值及输出默认 `32/12`。常量星座表可在初始化时用浮点生成。
+噪声低于可表示精度时使用 1 LSB 下限，并在覆盖报告记录 `noise_floor_count`。
+`ldpc.decoder` 支持整数 Min-Sum/Normalized Min-Sum：`input/message` 默认 `8/2`，
+`posterior/accumulator/output` 默认 `16/2`。UI 定点预设自动启用这些模块；边界量化模式保留浮点迭代。
+
 ## FFT/IFFT
 
 整数混合基数内核支持因子仅含 2、3、5 的长度，包括 SC 的 480 点；不改变变换长度。支持轴选择、显式 `n` 以及 `None/backward/forward/ortho` 归一化。其它长度在 `operation` 下报错。

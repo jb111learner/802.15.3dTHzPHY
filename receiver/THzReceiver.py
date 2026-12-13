@@ -271,7 +271,9 @@ class THzReceiver(FixedReceiverMixin, BaseReceiver):
         noise_var = float(noise_var) if noise_var is not None else 0.01
         if not np.isfinite(noise_var) or noise_var <= 0:
             noise_var = 0.01
-        sigma = np.sqrt(noise_var / 2)
+        integer = (self._fixed_enabled("rx.demodulator")
+                   and self.fixed_context.arithmetic_level("rx.demodulator") == "operation")
+        sigma = None if integer else np.sqrt(noise_var / 2)
         # 重建兼容的 dict（确保 sample_rate * duration == signal_length）
         sym = signal_dict["signal_stream"]
         fs = signal_dict.get("sample_rate_Hz", 1.0)
@@ -282,7 +284,8 @@ class THzReceiver(FixedReceiverMixin, BaseReceiver):
             "duration_seconds": len(sym) / fs if fs > 0 else 0,
             "padding_bit_num": signal_dict.get("padding_bit_num", 0),
         }
-        self.llr_dict = self.demodulator.demodulate(compat_dict, sigma)
+        self.llr_dict = (self.demodulator.demodulate(compat_dict, sigma, noise_variance=noise_var)
+                         if integer else self.demodulator.demodulate(compat_dict, sigma))
         return self.llr_dict
 
     def decode(self, signal_dict):

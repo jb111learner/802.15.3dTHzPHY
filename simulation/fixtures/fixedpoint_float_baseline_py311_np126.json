@@ -1,0 +1,166 @@
+{
+  "ofdm": {
+    "overrides": {
+      "random_seed": 2026,
+      "seed_strategy": "????",
+      "NCBPS": 4,
+      "code_type": "LDPC",
+      "ldpc_matrix_type": "engineering",
+      "ldpc_n": 64,
+      "ldpc_k": 32,
+      "duration": null,
+      "sample_length": 1,
+      "SNRdB": 60.0,
+      "enable_multipath": false,
+      "enable_cfo": false,
+      "enable_iq_imbalance": false,
+      "enable_pa": false,
+      "link_mode": "ofdm"
+    },
+    "global_seed": 555,
+    "tx": {
+      "shape": [
+        117760
+      ],
+      "dtype": "complex128",
+      "sha256": "e44c55d20f816fb52024629488f926d580a5027e923a5a62eaea66837f9b2e14"
+    },
+    "channel": {
+      "shape": [
+        117760
+      ],
+      "dtype": "complex128",
+      "sha256": "210cee67ad19ac1cc3793cfd0ef160ffafb5464a49ee407cede2926b669d3b58"
+    },
+    "equalized": {
+      "shape": [
+        23040
+      ],
+      "dtype": "complex128",
+      "sha256": "4bc4dd98207ea6e7ac5af1f2fba0a3272766cd99d16576800c97a6b0dd2a5031"
+    },
+    "bits": {
+      "shape": [
+        46080
+      ],
+      "dtype": "uint8",
+      "sha256": "5bc1cc43b58ae08372045ef8719cf56df4aa432ca21c3e593372c273cfe83596"
+    }
+  },
+  "sc-fde": {
+    "overrides": {
+      "random_seed": 2026,
+      "seed_strategy": "????",
+      "NCBPS": 4,
+      "code_type": "LDPC",
+      "ldpc_matrix_type": "engineering",
+      "ldpc_n": 64,
+      "ldpc_k": 32,
+      "duration": null,
+      "sample_length": 1,
+      "SNRdB": 60.0,
+      "enable_multipath": false,
+      "enable_cfo": false,
+      "enable_iq_imbalance": false,
+      "enable_pa": false,
+      "link_mode": "sc-fde"
+    },
+    "global_seed": 555,
+    "tx": {
+      "shape": [
+        117760
+      ],
+      "dtype": "complex128",
+      "sha256": "103f75ca8ba522f72581a79b23b5f25c6c11e26b7a998a372b646cc9c8197244"
+    },
+    "channel": {
+      "shape": [
+        117760
+      ],
+      "dtype": "complex128",
+      "sha256": "adf76ff036a94b5809ef8e10551432efc549177acc3192e094343f018f87a677"
+    },
+    "equalized": {
+      "shape": [
+        24480
+      ],
+      "dtype": "complex128",
+      "sha256": "3c552a980b4077e677d1c097acde3ae7c85a03957178639b4f618c0e3b5f51e9"
+    },
+    "bits": {
+      "shape": [
+        48960
+      ],
+      "dtype": "uint8",
+      "sha256": "ac8934f87e92a2265b14f8fabddb70bf0d9243b91e09d9549d2be409b5e6b2d1"
+    }
+  },
+  "mimo": {
+    "overrides": {
+      "random_seed": 2026,
+      "seed_strategy": "????",
+      "NCBPS": 4,
+      "code_type": "LDPC",
+      "ldpc_matrix_type": "engineering",
+      "ldpc_n": 64,
+      "ldpc_k": 32,
+      "duration": null,
+      "sample_length": 1,
+      "SNRdB": 60.0,
+      "enable_multipath": false,
+      "enable_cfo": false,
+      "enable_iq_imbalance": false,
+      "enable_pa": false,
+      "enable_mimo": true,
+      "link_mode": "ofdm",
+      "num_tx": 2,
+      "num_rx": 2,
+      "num_spatial_streams": 2,
+      "subwave_num": 64,
+      "gi_length": 8,
+      "subframe_ofdm_num": 4,
+      "pilot_block_indexes": [],
+      "mimo_channel_model": "identity",
+      "mimo_num_taps": 1,
+      "oversampling": 1
+    },
+    "global_seed": 555,
+    "tx": {
+      "shape": [
+        2,
+        496
+      ],
+      "dtype": "complex128",
+      "sha256": "7adfa57d8e394fc30414d12531fd3d7626c513195f5a723a4f2388df9c3153d2"
+    },
+    "channel": {
+      "shape": [
+        2,
+        496
+      ],
+      "dtype": "complex128",
+      "sha256": "b8c1c08be5e8e7f424680e9a187ebba21cc9ab214597ccbeb460e8d5056461a0"
+    },
+    "equalized": {
+      "shape": [
+        256
+      ],
+      "dtype": "complex128",
+      "sha256": "429a00a57d3165938f977b31d0c8f9d4f135f10f809c1c4d379be02b115d8f49"
+    },
+    "bits": {
+      "shape": [
+        512
+      ],
+      "dtype": "uint8",
+      "sha256": "6ad708acab7e061c7b016c9baf3109de4f83e5017080d26f686abba445375a91"
+    }
+  },
+  "_meta": {
+    "description": "Original floating implementation executed through a git-source import loader; no current DSP implementation used.",
+    "python": "3.11.16",
+    "numpy": "1.26.4",
+    "platform": "Windows-10-10.0.26200-SP0",
+    "git_head": "839a1d89a29eefae96f4e7fc56a20a2ebe022581"
+  }
+}
