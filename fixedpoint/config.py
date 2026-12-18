@@ -104,6 +104,8 @@ class FixedPointConfig:
         if module_id == "rx.demodulator":
             formats["difference"] = role_format(32, 12)
             formats["output"] = role_format(32, 12)
+        if module_id == "mimo.rx.polarized_detector":
+            formats.update(search=base, output=role_format(32,12))
         if module_id == "ldpc.decoder":
             formats.update(input=role_format(8, 2), message=role_format(8, 2),
                            posterior=role_format(16, 2), accumulator=role_format(16, 2),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import csv
 import json
 import math
 import os
@@ -40,9 +41,8 @@ BER_CONFIGS = (
      "snr_values": tuple(range(16, 23))},
 )
 
-# 误码率测试的配置选择：旧六种链路配置 + 0.5Tbps 工程配置。
-# 每次运行只跑所选的一条链路，严格按 SNR 扫描范围与扫描控制参数逐点仿真
-# （无早停、无置信验证）；0.5Tbps 保留工程实测确定性回放信道，其余为仅 AWGN。
+# 单次扫描所选链路，包含原有配置和两种1Tbps六流配置。
+# 全部SNR点均运行；质量采样门限只控制每点数据量，不提前结束整个扫描。
 BER_CONFIG_OPTIONS = (
     {"key": "64qam_ofdm", "label": "64QAM OFDM LDPC(1056,1440)", "mode": "ofdm",
      "ncbps": 6, "code_type": "LDPC", "snr_default": (14.0, 20.0, 1.0)},
@@ -54,13 +54,19 @@ BER_CONFIG_OPTIONS = (
      "ncbps": 4, "code_type": "LDPC", "snr_default": (8.0, 13.0, 1.0)},
     {"key": "64qam_ofdm_rs", "label": "64QAM OFDM RS(11,15)", "mode": "ofdm",
      "ncbps": 6, "code_type": "RS", "rs_nsym": 4, "rs_c_exp": 4,
-     "rs_packet_size": 11, "snr_default": (19.0, 26.0, 1.0)},
+     "rs_packet_size": 11, "snr_default": (20.0, 26.0, 1.0)},
     {"key": "64qam_sc_rs", "label": "64QAM SC RS(192,255)", "mode": "sc-fde",
      "ncbps": 6, "code_type": "RS", "rs_nsym": 63, "rs_c_exp": 8,
      "rs_packet_size": 192, "snr_default": (16.0, 22.0, 1.0)},
     {"key": "tbps05", "label": "256QAM MIMO OFDM LDPC（0.5Tbps）",
      "single": "256QAM_MIMO_OFDM_AWGN_LDPC", "keep_channel": True,
      "snr_default": (30.0, 34.0, 1.0)},
+    {"key": "tbps1_dualpol", "label": "256QAM_双极化六流_LDPC(1344,1440)_1Tbps",
+     "mimo_scheme": "dualpol_6stream_soft_ldpc", "mode": "ofdm", "ncbps": 8,
+     "code_type": "LDPC", "quality_sampling": True, "snr_default": (44.0, 56.0, 2.0)},
+    {"key": "tbps1_singlepol", "label": "256QAM_单极化六流_LDPC(1344,1440)_1Tbps",
+     "mimo_scheme": "singlepol_6stream_soft_ldpc", "mode": "ofdm", "ncbps": 8,
+     "code_type": "LDPC", "quality_sampling": True, "snr_default": (44.0, 56.0, 2.0)},
 )
 
 _PROJECTS_ROOT = Path(__file__).resolve().parents[2] / "projects"
@@ -105,6 +111,18 @@ def ber_option_snr_default(option_key: str) -> tuple:
 def ber_option_link_text(option_key: str) -> str:
     """返回配置选择项的链路配置说明文本（界面「链路配置显示」用）。"""
     option = get_ber_option(option_key)
+    if str(option_key).startswith("tbps1_"):
+        p = build_ber_params(option, 56., 2026)
+        # Frame metadata determines the exact duration without running RX.
+        bits = int(p.get("sample_length"))*8
+        samples = 2*int(p.get("mimo_guard_samples", 32))+(2+4+30)*(64+4)
+        rate = bits*float(p.get("sample_rate"))/samples
+        geometry = "2空间位置×双极化，4物理端口" if option_key.endswith("dualpol") else "4空间位置×单极化，4物理端口"
+        return (f"链路配置：{option['label']}\n  物理结构：{geometry}；过载预编码承载6流\n"
+            f"  256QAM，平台LDPC(1440,1344) 14/15，FFT64、CP4、每帧30个数据符号\n"
+            f"  带宽/采样率30GHz；完整同步、训练LS、六流联合软检测；固定LOS + AWGN\n"
+            f"  实际帧信息率约 {rate/1e12:.4f} Tbps（含尾保护），每次独立试验 {bits:,} 信息比特\n"
+            "  默认7个SNR点：44～56dB，步进2dB；尾部最多1亿比特，零误码至少4000万比特。")
     if option_key == "tbps05":
         config = _apply_ber_channel_policy(load_ber_project_config(option["single"]))
         channel_cfg = config.get("_channel_params") or {}
@@ -226,7 +244,7 @@ def one_sided_ber_upper(errors: int, bits: int,
     return min(1.0, (centre + radius) / (1.0 + z2 / bits))
 
 
-def build_ber_params(config: dict, snr_db: float, seed: int):
+def _build_ber_base_params(config: dict, snr_db: float, seed: int):
     """构造一条无额外损伤的 AWGN 链路。
 
     工程方式（含 mapped 字段）：以 batch/single 工程的 config.json 映射结果
@@ -289,29 +307,33 @@ def build_ber_params(config: dict, snr_db: float, seed: int):
     return params
 
 
+def build_ber_params(config: dict, snr_db: float, seed: int):
+    from thz_sim_ui.services.functional_phy import mimo_params, numeric_config
+    if str(config.get("key", "")).startswith("tbps1_"):
+        p = mimo_params("4x4", True, bandwidth_ghz=30., ldpc_rate="14/15",
+            polarization="dual" if config["mimo_scheme"].startswith("dualpol") else "single",
+            nfft=64, symbols=30, seed=seed)
+        p.update(SNRdB=float(snr_db))
+    else:
+        p = _build_ber_base_params(config, snr_db, seed)
+    if "numeric_mode" in config:
+        p.update(fixed_point=numeric_config(p, config["numeric_mode"], config.get("word_length", 24),
+                                            config.get("fractional_length", 18)))
+    return p
+
+
 def run_ber_frame(config: dict, snr_db: float, seed: int) -> dict:
     """运行一个独立全链路帧并返回可累计统计量。"""
-    import contextlib
-
-    from channel.THzChannel import THzChannel
-    from receiver.THzReceiver import THzReceiver
-    from transmitter.THzTransmitter import THzTransmitter
-
+    from thz_sim_ui.services.functional_phy import run_numeric_link
     params = build_ber_params(config, snr_db, seed)
-    # AWGN 模块仍使用 numpy 全局随机源；由配置/SNR/运行号派生固定噪声种子。
-    np.random.seed((int(seed) * 1009 + int(round(float(snr_db) * 100))) % (2**32))
     started = time.perf_counter()
+    import contextlib
     with contextlib.redirect_stdout(io.StringIO()):
-        transmitter = THzTransmitter(params)
-        transmitter.run()
-        received = THzChannel(params).run(transmitter.tx_signal_dict)
-        decoded = THzReceiver(params, transmitter).run(received)
-
-    tx_bits = np.asarray(transmitter.data_bits_dict["signal_stream"]).ravel()
-    rx_bits = np.asarray(decoded["signal_stream"]).ravel()
-    bits = min(len(tx_bits), len(rx_bits))
-    errors = int(np.count_nonzero(tx_bits[:bits] != rx_bits[:bits]))
-    waveform_duration = float(transmitter.tx_signal_dict.get("duration_seconds", 0.0))
+        link = run_numeric_link(params)
+    counts = link["metrics"]
+    bits, errors = counts["bits"], counts["bit_errors"]
+    sample_rate = float(params.get("sample_rate"))*(1 if params.get("enable_mimo") else float(params.get("oversampling", 1)))
+    waveform_duration = np.asarray(link["stages"]["tx.waveform"]).shape[-1]/sample_rate
     raw_rate = bits / waveform_duration if waveform_duration > 0 else float("nan")
     bandwidth = float(params.get("bandwidth") or 0.0)
     spectral_efficiency = raw_rate / bandwidth if bandwidth > 0 else float("nan")
@@ -320,26 +342,36 @@ def run_ber_frame(config: dict, snr_db: float, seed: int) -> dict:
     return {
         "bits": bits, "errors": errors, "elapsed_seconds": time.perf_counter() - started,
         "waveform_duration_seconds": waveform_duration, "EbN0_dB": ebn0,
+        "frame_errors": counts["frame_errors"], "frames": counts["frames"],
+        "missing_bits": counts["missing_bits"], "extra_bits": counts["extra_bits"],
+        "information_rate_bps": raw_rate,
+        "_arrays": link["stages"], "_params": params._params.copy(), "_coverage": link["report"]["coverage"],
+        "overflow_counts": {k: v["overflow_count"] for k, v in link["report"]["diagnostics"].items() if v["overflow_count"]},
     }
 
 
 def _point(config: dict, snr_db: float, base_seed: int,
-           stop: Callable[[int, int], bool],
+           stop: Callable[[int, int, int, int], bool],
            progress_callback: Optional[Callable[[dict], None]],
            should_cancel: Optional[Callable[[], bool]], config_index: int,
            phase: str,
-           frame_runner: Callable[[dict, float, int], dict]) -> tuple[dict, bool]:
+           frame_runner: Callable[[dict, float, int], dict], trial_callback=None) -> tuple[dict, bool]:
     """在单个 SNR 点按停止条件逐试次累计实测统计量，返回点数据与取消标志。"""
-    total_bits = total_errors = runs = 0
+    total_bits = total_errors = runs = error_frames = 0
     elapsed = 0.0
     ebn0_values: List[float] = []
-    while stop(total_bits, total_errors):
+    while stop(total_bits, total_errors, runs, error_frames):
         if should_cancel is not None and should_cancel():
             break
         trial_seed = int(base_seed) + config_index * 1_000_000 + int(round(snr_db * 1000)) * 100 + runs
         trial = frame_runner(config, snr_db, trial_seed)
+        if int(trial["bits"]) <= 0 or not 0 <= int(trial["errors"]) <= int(trial["bits"]):
+            raise ValueError("链路试验必须返回有效的比特数与误码计数")
         total_bits += int(trial["bits"])
         total_errors += int(trial["errors"])
+        error_frames += int(trial.get("frame_errors", int(trial["errors"] > 0)))
+        if trial_callback is not None:
+            trial_callback(snr_db, runs, trial_seed, trial)
         elapsed += float(trial.get("elapsed_seconds", 0.0))
         ebn0_values.append(float(trial.get("EbN0_dB", float("nan"))))
         runs += 1
@@ -349,6 +381,10 @@ def _point(config: dict, snr_db: float, base_seed: int,
                 "total_configs": int(config.get("_total_configs", 1)),
                 "phase": phase, "snr_db": float(snr_db), "total_bits": total_bits,
                 "total_errors": total_errors, "independent_runs": runs,
+                "error_frames": error_frames,
+                "point_index": int(config.get("_point_index", 0)),
+                "point_count": int(config.get("_point_count", 1)),
+                "point_max_bits": int(config.get("_point_max_bits", 1)),
             })
     cancelled = should_cancel is not None and should_cancel()
     ber = total_errors / total_bits if total_bits else float("nan")
@@ -357,6 +393,7 @@ def _point(config: dict, snr_db: float, base_seed: int,
         "EbN0_dB": float(np.nanmean(ebn0_values)) if ebn0_values else float("nan"),
         "BER": ber, "total_bits": total_bits,
         "total_errors": total_errors, "independent_runs": runs,
+        "error_frames": error_frames,
         "elapsed_seconds": elapsed, "phase": phase,
         "_ebn0_values": ebn0_values,
     }, cancelled)
@@ -375,9 +412,10 @@ def _serializable_results(results: list[dict]) -> list[dict]:
 
 
 def _write_checkpoint(path: Path, document: dict) -> None:
+    from simulation.fixedpoint_report import _json_value
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.write_text(json.dumps(_json_value(document), ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, path)
 
 
@@ -520,8 +558,8 @@ def generate_saved_curves(result_json_path) -> List[str]:
     return outputs
 
 
-def run_ber_test(random_seed: int = 2026, quick_max_bits: int = 300_000,
-                 quick_min_errors: int = 100, target_ber: float = TARGET_BER,
+def run_ber_test(random_seed: int = 2026, quick_max_bits: Optional[int] = None,
+                 quick_min_errors: Optional[int] = None, target_ber: float = TARGET_BER,
                  output_root: Optional[str] = None,
                  save_artifacts: bool = True,
                  progress_callback: Optional[Callable[[dict], None]] = None,
@@ -530,45 +568,117 @@ def run_ber_test(random_seed: int = 2026, quick_max_bits: int = 300_000,
                  config_key: Optional[str] = None,
                  snr_min: Optional[float] = None,
                  snr_max: Optional[float] = None,
-                 snr_step: float = 1.0,
+                 snr_step: Optional[float] = None,
+                 numeric_mode: str = "浮点", word_length: int = 24, fractional_length: int = 18,
+                 min_point_bits: Optional[int] = None, min_point_runs: Optional[int] = None,
+                 min_error_frames: Optional[int] = None, zero_error_bits: Optional[int] = None,
                  frame_runner: Callable[[dict, float, int], dict] = run_ber_frame) -> dict:
     """按所选配置严格扫描全部 SNR 点。
 
-    每个点按「每点最大比特数 + 每点最少误码数」逐试次累计实测统计量，
-    无早停、无 95% 置信验证；无误码点直接在图上标注「无误码」，不参与
-    连线。每次运行只运行一条链路配置，产出 SNR 与 Eb/N0 两张 BER 曲线图。
+    质量采样同时限制比特数、独立试验数和出错帧数，深尾部受最大比特数约束。
+    零误码单独累计，不伪造为非零BER，也不连线。每次运行一条链路配置，
+    保存逐次统计和代表性阶段数组，产出SNR与Eb/N0两张现有格式的曲线图。
     """
-    if int(quick_max_bits) <= 0 or int(quick_min_errors) <= 0:
-        raise ValueError("每点最大比特数和最少误码数必须大于 0")
     if config is None:
         option = get_ber_option(config_key or "64qam_ofdm")
         config = build_ber_option_config(
             option["key"],
             float(option["snr_default"][0] if snr_min is None else snr_min),
             float(option["snr_default"][1] if snr_max is None else snr_max),
-            float(snr_step))
+            float(option["snr_default"][2] if snr_step is None else snr_step))
     config = dict(config)
+    if numeric_mode not in {"浮点", "定点"}:
+        raise ValueError("数值模式仅支持浮点 / 定点")
+    config.update(numeric_mode=numeric_mode, word_length=int(word_length), fractional_length=int(fractional_length))
+    quality = bool(config.get("quality_sampling")) or any(v is not None for v in
+        (min_point_bits, min_point_runs, min_error_frames, zero_error_bits))
+    tbps = str(config.get("key", "")).startswith("tbps1_")
+    quick_max_bits = int(quick_max_bits if quick_max_bits is not None else 100000000 if tbps else 40000000 if quality else 300000)
+    quick_min_errors = int(quick_min_errors if quick_min_errors is not None else 500 if quality else 100)
+    min_point_bits = int(min_point_bits if min_point_bits is not None else 1000000 if quality else 0)
+    min_point_runs = int(min_point_runs if min_point_runs is not None else 20 if quality else 1)
+    min_error_frames = int(min_error_frames if min_error_frames is not None else 20 if quality else 0)
+    zero_error_bits = int(zero_error_bits if zero_error_bits is not None else 40000000 if tbps else 10000000 if quality else quick_max_bits)
+    if quick_max_bits <= 0 or quick_min_errors <= 0 or min_point_runs < 1 or min_error_frames < 0 or min_point_bits < 0:
+        raise ValueError("采样门限无效")
+    if quality and not (0 < zero_error_bits <= quick_max_bits and min_point_bits <= quick_max_bits):
+        raise ValueError("最少比特数、零误码比特数不能超过每点最大比特数")
+    if not 0 < float(target_ber) < 1:
+        raise ValueError("目标 BER 必须位于 (0,1)")
+    config["label"] += "_"+numeric_mode+(f"W{word_length}F{fractional_length}" if numeric_mode == "定点" else "")
     config["_total_configs"] = 1
     started = time.perf_counter()
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     root = Path(output_root) if output_root else Path(__file__).resolve().parents[2] / "simulation_results" / "functional_ber"
     run_dir = root / timestamp
     results = [{"key": config["key"], "label": config["label"], "points": []}]
     cancelled = False
+    active = {}
+    error_samples = set()
+    sampling = dict(quality_sampling=quality, max_bits=quick_max_bits, min_bits=min_point_bits,
+        min_runs=min_point_runs, target_errors=quick_min_errors, min_error_frames=min_error_frames,
+        zero_error_bits=zero_error_bits)
 
     def checkpoint() -> None:
         if save_artifacts:
             _write_checkpoint(run_dir / "ber_results.json", {
                 "target_BER": target_ber, "cancelled": cancelled,
                 "results": _serializable_results(results),
+                "config": config, "sampling": sampling, "active_point": active or None,
+                "interval_note": "零误码上界使用独立比特模型；编码误码可能按帧聚集，不能替代严格置信保证。",
             })
+
+    def save_trial(snr, index, seed, trial):
+        if not save_artifacts:
+            return
+        directory = run_dir/"trials"/f"snr_{snr:.4f}"
+        record = {key: value for key, value in trial.items() if not key.startswith("_")}
+        record.update(seed=seed, index=index, SNRdB=float(snr))
+        _write_checkpoint(directory/f"trial_{index:06d}.json", record)
+        arrays = trial.get("_arrays")
+        if index == 0:
+            _write_checkpoint(directory/"parameters.json", dict(phy=trial.get("_params"), coverage=trial.get("_coverage")))
+            active.clear()
+            active.update(SNRdB=float(snr), total_bits=0, total_errors=0, independent_runs=0)
+        if arrays and (index == 0 or (trial["errors"] > 0 and snr not in error_samples)):
+            name = "first_stages.npz" if index == 0 else "error_stages.npz"
+            temporary = directory/(name+".tmp")
+            with temporary.open("wb") as stream:
+                np.savez_compressed(stream, **arrays)
+            temporary.replace(directory/name)
+            _write_checkpoint(directory/(name.replace(".npz", "_metadata.json")),
+                dict(index=index, seed=seed, checkpoint=f"trial_{index:06d}.json"))
+            if trial["errors"] > 0:
+                error_samples.add(snr)
+        active["total_bits"] += int(trial["bits"])
+        active["total_errors"] += int(trial["errors"])
+        active["independent_runs"] += 1
+        checkpoint()
 
     point_count = len(config["snr_values"])
     for point_index, snr_db in enumerate(config["snr_values"]):
-        stop = lambda bits, errors: bits < int(quick_max_bits) and errors < int(quick_min_errors)
+        config.update(_point_index=point_index, _point_count=point_count, _point_max_bits=quick_max_bits)
+        def stop(bits, errors, runs, error_frames):
+            if bits >= quick_max_bits:
+                return False
+            if not quality:
+                return errors < quick_min_errors
+            if bits < min_point_bits or runs < min_point_runs:
+                return True
+            if errors == 0:
+                return bits < zero_error_bits
+            return errors < quick_min_errors or error_frames < min_error_frames
         point, cancelled = _point(
             config, snr_db, int(random_seed), stop, progress_callback,
-            should_cancel, 0, "扫描", frame_runner)
+            should_cancel, 0, "扫描", frame_runner, trial_callback=save_trial)
+        active.clear()
+        if point["total_bits"] == 0:
+            checkpoint()
+            break
+        if quality:
+            point["ber_upper_95"] = one_sided_ber_upper(point["total_errors"], point["total_bits"])
+            point["stop_reason"] = ("cancelled" if cancelled else "bit_cap" if point["total_bits"] >= quick_max_bits
+                else "zero_error_limit" if point["total_errors"] == 0 else "error_target")
         results[0]["points"].append(point)
         if progress_callback is not None:
             progress_callback({
@@ -578,6 +688,7 @@ def run_ber_test(random_seed: int = 2026, quick_max_bits: int = 300_000,
                 "point_index": point_index + 1, "point_count": point_count,
                 "total_bits": point["total_bits"],
                 "total_errors": point["total_errors"],
+                "independent_runs": point["independent_runs"], "error_frames": point["error_frames"],
             })
         checkpoint()
         if cancelled:
@@ -595,7 +706,14 @@ def run_ber_test(random_seed: int = 2026, quick_max_bits: int = 300_000,
         ebn0_figure.savefig(ebn0_path, dpi=300, bbox_inches="tight", facecolor="white")
         artifact_paths = {"result_json": str(run_dir / "ber_results.json"),
                           "curve_png": str(image_path),
-                          "ebn0_curve_png": str(ebn0_path)}
+                          "ebn0_curve_png": str(ebn0_path), "trial_directory": str(run_dir/"trials")}
+        csv_path = run_dir/"ber_points.csv"
+        with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=["SNRdB", "EbN0_dB", "BER", "total_bits", "total_errors",
+                "independent_runs", "error_frames", "stop_reason", "ber_upper_95"], extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(_serializable_results(results)[0]["points"])
+        artifact_paths["counts_csv"] = str(csv_path)
         checkpoint()
     plt.close(figure)
     plt.close(ebn0_figure)
@@ -603,11 +721,15 @@ def run_ber_test(random_seed: int = 2026, quick_max_bits: int = 300_000,
     rows = []
     for point in sorted(results[0]["points"], key=lambda value: value["SNRdB"]):
         ber_text = "0（无误码）" if point["total_errors"] == 0 else f"{point['BER']:.3e}"
-        rows.append([
+        row = [
             f"{point['SNRdB']:.1f}", f"{point['EbN0_dB']:.3f}",
             str(point["total_errors"]), f"{point['total_bits']:,}",
             ber_text, str(point["independent_runs"]),
-        ])
+        ]
+        if quality:
+            row += [str(point["error_frames"]), {"bit_cap": "比特上限", "error_target": "误码门限",
+                "zero_error_limit": "零误码采样门限", "cancelled": "已停止"}[point["stop_reason"]]]
+        rows.append(row)
     completed = len(results[0]["points"]) == point_count and not cancelled
     scanned_min = min(float(p["SNRdB"]) for p in results[0]["points"]) \
         if results[0]["points"] else float("nan")
@@ -619,21 +741,35 @@ def run_ber_test(random_seed: int = 2026, quick_max_bits: int = 300_000,
         {"label": "扫描范围", "value": f"{scanned_min:.1f}～{scanned_max:.1f} dB，"
                                       f"已完成 {len(results[0]['points'])}/{point_count} 点"},
     ]
+    reached = zero_bound = False
+    if quality:
+        cap_points = sum(p.get("stop_reason") == "bit_cap" for p in results[0]["points"])
+        reached = any(0 < p["BER"] <= target_ber for p in results[0]["points"])
+        zero_bound = any(p["total_errors"] == 0 and p.get("ber_upper_95", 1.) <= target_ber for p in results[0]["points"])
+        summary += [dict(label="目标覆盖", value="已有非零实测点达到目标" if reached else
+                        "零误码模型上界低于目标" if zero_bound else "当前扫描尚未覆盖目标，需提高SNR或增加样本"),
+                    dict(label="采样统计", value=f"{cap_points}点达到比特上限；尾部需结合出错帧数评估不确定性")]
     if cancelled:
         summary.append({"label": "状态", "value": "已停止，已完成点已保存"})
     if artifact_paths:
         summary.append({"label": "结果目录", "value": str(run_dir)})
     return {
-        "test_type": "ber", "ok": completed,
+        "test_type": "ber", "ok": completed and (not quality or reached or zero_bound),
         "cancelled": cancelled, "elapsed_ms": (time.perf_counter() - started) * 1000.0,
-        "summary": summary, "checks": [],
+        "summary": summary, "checks": ([] if not quality else [
+            dict(name="完成全部SNR点", ok=completed, detail=f"{len(results[0]['points'])}/{point_count}"),
+            dict(name="覆盖目标BER", ok=reached or zero_bound,
+                 detail="非零实测值达到目标" if reached else "零误码独立比特模型上界低于目标" if zero_bound else "尚未覆盖或统计不足")]),
         "plots": [
             {"title": "BER 曲线（SNR）", "png": png},
             {"title": "BER 曲线（Eb/N0）", "png": ebn0_png},
         ],
         "table": {"columns": ["SNR/dB", "Eb/N0/dB", "误码数", "比特数",
-                              "实测 BER", "运行次数"], "rows": rows},
+                              "实测 BER", "运行次数"]+(["出错帧", "采样停止原因"] if quality else []), "rows": rows},
         "data": {"target_BER": target_ber,
+                 "sampling": sampling,
+                 "completed_scan": completed, "observed_target_reached": reached,
+                 "zero_error_upper_below_target": zero_bound,
                  "results": _serializable_results(results),
                  "artifact_paths": artifact_paths},
     }

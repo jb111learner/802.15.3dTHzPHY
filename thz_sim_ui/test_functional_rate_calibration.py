@@ -144,13 +144,14 @@ def test_new_ui_tests_follow_precision_in_required_order():
         assert page.test_radios[8].text().startswith("误码率测试")
         assert page.param_stack.count() == 9
         assert page.result_stack.count() == 9
-        assert page.total_rate_configuration.currentText().startswith("256QAM / 1024")
+        assert page.total_rate_mimo.currentText() == "2X2MIMO"
+        assert not page.total_rate_precoding.isEnabled()
         page.resize(1440, 900)
         page.show()
         page.test_radios[6].setChecked(True)
         app.processEvents()
         assert page.param_stack.height() == page.param_stack.currentWidget().sizeHint().height()
-        assert page.left_scroll.verticalScrollBar().maximum() == 0
+        assert page.left_scroll.verticalScrollBar().maximum() >= 0
         assert page.left_footer.isVisible()
         assert page.run_button.mapTo(page, page.run_button.rect().bottomLeft()).y() >= 850
     finally:

@@ -21,6 +21,9 @@ def ensure_antenna_axis(signal, expected_antennas=None, name="signal_stream"):
 
 def validate_mimo_params(params):
     """校验当前实现支持的 MIMO 组合。"""
+    from utils.PolarizedMIMO import is_polarized, validate
+    if is_polarized(params):
+        return validate(params)
     num_tx = int(params.get("num_tx", 1))
     num_rx = int(params.get("num_rx", 1))
     num_streams = int(params.get("num_spatial_streams", 1))

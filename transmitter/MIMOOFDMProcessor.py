@@ -36,6 +36,7 @@ class MIMOOFDMProcessor(FixedPointMixin):
         return np.concatenate((time_blocks[..., -self.cp_length:], time_blocks), axis=-1)
 
     def process(self, modulated_dict):
+        self.fixed_context.observe("mimo.tx.modulated", modulated_dict["signal_stream"])
         symbols = np.asarray(modulated_dict["signal_stream"], dtype=np.complex128).reshape(-1)
         frame_symbol_num = int(modulated_dict.get("frame_symbol_num", len(symbols)))
         frame_num = int(modulated_dict.get("frame_num", 1))
@@ -68,13 +69,15 @@ class MIMOOFDMProcessor(FixedPointMixin):
                 frame_index * frame_symbol_num:(frame_index + 1) * frame_symbol_num
             ]
             layers = mapper.map(frame_symbols)
+            for layer in layers:
+                self.fixed_context.observe("mimo.tx.layers", layer)
             layer_lengths = [len(layer) for layer in layers]
             num_data_symbols = max(
                 1, max((length + self.nfft - 1) // self.nfft for length in layer_lengths)
             )
 
             data_grid = np.zeros(
-                (self.num_tx, num_data_symbols, self.nfft), dtype=np.complex128
+                (self.num_streams, num_data_symbols, self.nfft), dtype=np.complex128
             )
             for tx_index, layer in enumerate(layers):
                 flat = data_grid[tx_index].reshape(-1)
@@ -84,6 +87,17 @@ class MIMOOFDMProcessor(FixedPointMixin):
                     )
                 else:
                     flat[:len(layer)] = layer * self.tx_scale
+
+            if self.params.get("mimo_waveform_mode", False):
+                from utils.PolarizedMIMO import channel_and_precoder
+                precoder = channel_and_precoder(self.params)[1]
+                mid = "mimo.tx.polarized_precoder"
+                if self.fixed_context.module_enabled(mid) and self.fixed_context.arithmetic_level(mid) == "operation":
+                    logical = np.stack([np.pad(layer,(0,num_data_symbols*self.nfft-len(layer))) for layer in layers])
+                    data_grid = self.fixed_context.matmul(precoder,logical,mid,role="output",a_role="coefficient",b_role="input").reshape(self.num_tx,num_data_symbols,self.nfft)
+                else:
+                    data_grid = self.fixed_context.quantize(np.einsum("ij,jtk->itk", precoder, data_grid/self.tx_scale),mid)
+                self.fixed_context.observe("mimo.tx.precoded", data_grid)
 
             frequency_grid = np.concatenate(
                 (sync_grid, training_grid, data_grid), axis=1
@@ -96,7 +110,10 @@ class MIMOOFDMProcessor(FixedPointMixin):
                 time_blocks = np.fft.ifft(frequency_grid, axis=-1)
                 self.fixed_context.observe("mimo.tx.ifft.input", frequency_grid)
                 self.fixed_context.observe("mimo.tx.ifft.output", time_blocks)
+            self.fixed_context.observe("mimo.tx.time_blocks", time_blocks)
             blocks_with_cp = self._with_cp(time_blocks)
+            self.fixed_context.observe("mimo.tx.cp_blocks", blocks_with_cp)
+            self.fixed_context.observe("mimo.tx.preamble", blocks_with_cp[:, :2+self.num_tx])
             frame_wave = blocks_with_cp.reshape(self.num_tx, -1)
             if guard_length:
                 frame_wave = np.concatenate((guard, frame_wave), axis=1)

@@ -214,6 +214,15 @@ class ResultAnalysisPage(WorkbenchPage):
             "逐帧均含完整前导开销（ηf 按单流时间线计算）",
             "实际速率与理论速率的差异主要来源于帧取整和数据补零",
             "MIMO 指标仅在启用 MIMO 仿真时显示",
+        ] if data.get("simulation_domain") not in {"frequency_equivalent", "time_domain"} else [
+            f"传输方案：{data.get('mimo_scheme')}，{data.get('physical_ports')} 个物理端口，{data.get('logical_streams')} 路逻辑流",
+            f"物理布局：{data.get('spatial_positions', '—')} 个空间位置，{data.get('polarizations', '—')} 种极化",
+            data.get("model_assumptions", "频域等效双极化 LOS 模型"),
+            f"LDPC 矩阵：{data.get('mimo_ldpc_profile', '不适用（无编码）')}",
+            "Eb/N0 按含 CP 与码率的名义谱效换算；实际信息速率另外排除末尾填充。",
+            ("执行重复同步、CFO 估计/补偿与训练信道估计，速率包含前导与训练开销。" if data.get("simulation_domain") == "time_domain" else
+             "时域波形由频域网格合成，仅用于显示；不代表执行过同步或信道估计。"),
+            f"联合检测耗时：{_fmt(data.get('detection_seconds'))} s",
         ])
         self._metrics_tab_layout.addWidget(grid, 0, 0, 1, 2)
         self._metrics_tab_layout.addWidget(notes, 1, 0)

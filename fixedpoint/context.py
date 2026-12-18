@@ -27,6 +27,7 @@ class FixedPointContext:
         self.range_analyzer = RangeAnalyzer(range_config.get("enabled", False),
                                             range_config.get("reservoir_size", 4096))
         self.coverage = {}
+        self._module_configs = {}
         self.diagnostics = {}
         self.stimulus = None
 
@@ -56,7 +57,11 @@ class FixedPointContext:
         return self.range_analyzer.enabled
 
     def module_config(self, module_id):
-        return self.config.module_config(module_id)
+        # A context owns an immutable run snapshot. Reconfiguration constructs a
+        # new context; resolving role dictionaries per scalar MAC is unnecessary.
+        if module_id not in self._module_configs:
+            self._module_configs[module_id] = self.config.module_config(module_id)
+        return self._module_configs[module_id]
 
     def module_enabled(self, module_id):
         return self.config.enable_fixed and self.module_config(module_id).enabled

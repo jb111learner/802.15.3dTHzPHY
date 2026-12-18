@@ -114,6 +114,10 @@ class SimulationManager:
         if hasattr(params, "_fixed_context"):
             del params._fixed_context
         fixed_context = FixedPointContext.from_params(params)
+        from utils.PolarizedMIMO import is_polarized
+        if is_polarized(params):
+            from simulation.PolarizedLink import run_polarized_link
+            return run_polarized_link(params, progress_callback)
         # TX
         if progress_callback:
             progress_callback(5)
@@ -196,6 +200,7 @@ class SimulationManager:
             "mimo_channel_nmse": mimo_nmse,
             "mimo_mean_condition_number": mimo_condition_number,
             "tx_modulated": transmitter.modulated_data_dict if hasattr(transmitter, 'modulated_data_dict') else None,
+            "synchronization_performed": bool(params.get("enable_mimo", False)),
         }
         if fixed_context.config.enable_fixed or fixed_context.range_enabled:
             result["fixed_point_report"] = fixed_context.report()
@@ -234,6 +239,8 @@ class SimulationManager:
                 "EbN0_dB": result.get("EbN0_dB"),
                 "mimo_channel_nmse": result.get("mimo_channel_nmse"),
                 "mimo_mean_condition_number": result.get("mimo_mean_condition_number"),
+                **{key: result[key] for key in ("simulation_domain", "mimo_scheme", "model_assumptions",
+                    "physical_ports", "logical_streams", "nominal_phy_rate_bps", "detection_seconds", "snr_reference", "mimo_ldpc_profile", "spatial_positions", "polarizations") if key in result},
             },
         }
 

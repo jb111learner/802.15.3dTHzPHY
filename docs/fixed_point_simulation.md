@@ -35,6 +35,8 @@ report = result["result"]["fixed_point_report"]
 
 顶层关闭优先于所有模块配置。顶层开启后，各模块 `enabled` 决定是否参与量化。
 `boundary` 在模块输入/系数/输出量化，内部浮点；`operation` 使用内部整数内核。
+
+MIMO 前端的 2×2 双流、双极化六流及单极化六流均已接入“定点”配置。六流包括整数预编码、同步/CFO、IFFT/FFT、LS、空间模态接收变换、整数 QR 与逐比特星座距离搜索、LLR 除法及 LDPC 迭代。详见 [六流 MIMO 数值模式](Polarized_MIMO_Integration.md)。系数准备和物理环境模型仍使用浮点；覆盖报告区分它们与整数 DSP。
 没有配置模块等级时使用 `boundary`，不把整个链路宣称为整数实现。
 
 各处理对象提供 `enable_fixed`、`configure_fixed` 和共享 `fixed_context`。

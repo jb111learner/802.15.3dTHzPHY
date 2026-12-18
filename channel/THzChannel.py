@@ -44,7 +44,7 @@ class THzChannel(FixedPointMixin, BaseChannel):
         self.awgn = AWGN(params) if self.params.get("enable_awgn") and not self.enable_mimo else None
         self.cfo = CFO(params) if self.params.get("enable_cfo") and not self.enable_mimo else None
         self.iq_imbalance = IQImbalance(params) if self.params.get("enable_iq_imbalance") and not self.enable_mimo else None
-        self.power_amplifier = self._create_power_amplifier() if self.params.get("enable_pa") and not self.enable_mimo else None
+        self.power_amplifier = self._create_power_amplifier() if self.params.get("enable_pa") else None
         self.pa_diagnostics = None
         self.chan_true = None  # 多径启用后保存等效信道冲激响应，便于后续信道估计/均衡验证
         self.configure_fixed(self.fixed_context.config.enable_fixed, fixed_context=self.fixed_context)
@@ -175,9 +175,7 @@ class THzChannel(FixedPointMixin, BaseChannel):
     def run(self, signal_dict):
         """执行完整信道流程：多径→噪声→频偏（可选添加相位噪声/时延）"""
         if self.enable_mimo:
-            if self.params.get("enable_pa", False):
-                raise ValueError("MIMO 分支暂不支持功率放大器非线性，请先关闭 enable_pa")
-            self.rx_signal_dict = self.mimo_channel.apply(signal_dict)
+            self.rx_signal_dict = self.mimo_channel.apply(self.apply_power_amplifier(signal_dict))
             self.chan_true = self.mimo_channel.channel_impulse_response
             self.rx_signal_dict = self._finalize_rx_samples(self.rx_signal_dict)
             return self.rx_signal_dict

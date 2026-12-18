@@ -1,5 +1,5 @@
 """
-功能测试服务 — 调制、波形、编码、浮点精度、物理层速率与功能校准
+功能测试服务 — 调制、波形、编码、浮/定点精度、物理层速率与功能校准
 
 各测试入口均返回含 PNG 字节、校验结果与表格数据的 dict，
 由 FunctionalTestWorker(QThread) 在后台线程中执行，结果经 Qt 信号回传页面。
@@ -1863,10 +1863,10 @@ def run_codec_test(config_text: str) -> Dict[str, Any]:
 
 
 # =====================================================================
-# 3. 浮点精度验证
+# 3. 浮/定点精度验证
 # =====================================================================
 
-def run_precision_test(link_mode: str = "sc-fde", duration: float = 1e-6,
+def _run_float_precision_test(link_mode: str = "sc-fde", duration: float = 1e-6,
                        SNRdB: float = 24.0) -> Dict[str, Any]:
     """全链路浮点信号模块输出数据类型校验（TX → 信道 → RX）。
 
@@ -1980,6 +1980,68 @@ def run_precision_test(link_mode: str = "sc-fde", duration: float = 1e-6,
 # 4. 物理层速率测试
 # =====================================================================
 
+def run_precision_test(link_mode="sc-fde", duration=1e-6, SNRdB=24.,
+                       numeric_mode="浮点", word_length=24, fractional_length=18,
+                       polarization="single") -> Dict[str, Any]:
+    from params.PHYParams import PHYParams
+    from thz_sim_ui.services.functional_phy import mimo_params, numeric_config, run_numeric_link
+    from thz_sim_ui.services.precision_table import (
+        PRECISION_COLUMNS, fixed_precision_table, mimo_float_table, module_name)
+    aliases = {"sc": "sc-fde", "siso-ofdm": "ofdm", "2x2mimo-ofdm": "mimo2",
+               "4x4mimo-ofdm(预编码)": "mimo4", "4x4mimo-ofdm": "mimo4"}
+    key = str(link_mode).lower().replace("×", "x").replace("（", "(").replace("）", ")")
+    mode = aliases.get(key, key)
+    if mode not in {"sc-fde", "ofdm", "mimo2", "mimo4"}:
+        raise ValueError("精度验证仅支持 SC、SISO-OFDM、2X2MIMO-OFDM、4X4MIMO-OFDM（预编码）")
+    if numeric_mode not in {"浮点", "定点"}:
+        raise ValueError("数值模式仅支持浮点 / 定点")
+    if numeric_mode == "浮点" and mode in {"sc-fde", "ofdm"}:
+        result = _run_float_precision_test(mode, duration, SNRdB)
+        result["data"] = {"numeric_mode": numeric_mode, "link_mode": mode}
+        return result
+    started = time.perf_counter()
+    if mode.startswith("mimo"):
+        p = mimo_params("4x4" if mode == "mimo4" else "2x2", mode == "mimo4",
+            ldpc_rate="14/15", bandwidth_ghz=30., nfft=64,
+            symbols=15 if mode == "mimo4" else 180, polarization=polarization)
+    else:
+        p = PHYParams()
+        p.update(link_mode=mode, duration=float(duration), sample_length=None, random_seed=7,
+            code_type="LDPC", ldpc_matrix_type="ieee802153d_1440", ldpc_standard_rate="14/15",
+            enable_multipath=False, enable_cfo=False, enable_cfo_compensation=False,
+            enable_phase_noise=False, enable_iq_imbalance=False, enable_iq_compensation=False)
+    p.update(SNRdB=float(SNRdB), fixed_point=numeric_config(p, numeric_mode, word_length, fractional_length))
+    link = run_numeric_link(p, collect_precision_stages=mode.startswith("mimo"))
+    details, stage_metadata, row_modules = [], {}, []
+    if numeric_mode == "定点":
+        rows, checks, row_modules = fixed_precision_table(link["report"]["coverage"])
+        required = ["tx.modulator", "ldpc.decoder"]
+        required += (["mimo.tx.ifft", "mimo.rx.fft", "mimo.rx.polarized_detector" if mode == "mimo4" else "mimo.rx.detector"]
+                     if mode.startswith("mimo") else
+                     ["ofdm.tx.ifft", "ofdm.rx.fft"] if mode == "ofdm" else ["sc.tx.pulse_shaping", "sc.rx.equalizer"])
+        for module in required:
+            ok = "operation" in link["report"]["coverage"].get(module, {}).get("levels", [])
+            checks.append(dict(name=module_name(module)+" 整数内核已执行", ok=ok, detail="已覆盖" if ok else "未覆盖"))
+    else:
+        rows, checks, details, stage_metadata = mimo_float_table(link, p)
+    counts = link["metrics"]
+    complete = not counts["length_mismatch"]
+    checks.append(dict(name="接收比特长度完整", ok=complete, detail=f"缺失 {counts['missing_bits']} / 多出 {counts['extra_bits']}"))
+    result = _new_result("precision")
+    result.update(ok=all(c["ok"] for c in checks), elapsed_ms=(time.perf_counter()-started)*1000,
+        checks=checks, table=dict(columns=list(PRECISION_COLUMNS), rows=rows), detail_lines=details,
+        summary=[dict(label="链路模式", value=str(link_mode)), dict(label="数值模式", value=numeric_mode),
+            dict(label="定点基准 W/F", value=f"{word_length}/{fractional_length}" if numeric_mode == "定点" else "—"),
+            dict(label="模块数", value=str(len(rows))), dict(label="通过", value=str(sum(row[-1] == "通过" for row in rows))),
+            dict(label="失败", value=str(sum(row[-1] == "失败" for row in rows))),
+            dict(label="实测 BER", value=f"{counts['ber']:.3e}"), dict(label="信息比特", value=str(counts['bits']))],
+        data=dict(phy_params=p._params.copy(), numeric_mode=numeric_mode, metrics=counts, fixed_point_report=link["report"],
+                  precision_stage_metadata=stage_metadata, precision_table_modules=row_modules))
+    if numeric_mode == "定点":
+        result["summary"].append(dict(label="字节数口径", value="按定点字长计算每实数分量的最小存储字节，复数I/Q分别计；重排保持原格式。"))
+    return result
+
+
 def _theoretical_phy_rate(params) -> float:
     """按编码率和实际帧结构计算理论物理层速率。"""
     from thz_sim_ui.services.result_utils import compute_theoretical_phy_rate
@@ -2081,7 +2143,32 @@ def run_single_link_rate_test(link_mode: str = "ofdm", modulation: str = "64QAM"
     return result
 
 
-def run_total_phy_rate_test(threshold_tbps: float = 0.5) -> Dict[str, Any]:
+def run_total_phy_rate_test(threshold_tbps=0.5, mimo_configuration=None,
+                            overload_precoding=False, modulation="256QAM", bandwidth_ghz=60.,
+                            code_type="LDPC", ldpc_rate="11/15", polarization="single") -> Dict[str, Any]:
+    if mimo_configuration is None:
+        return _run_legacy_total_phy_rate_test(threshold_tbps)
+    from thz_sim_ui.services.functional_phy import mimo_params
+    if not np.isfinite(threshold_tbps) or threshold_tbps <= 0:
+        raise ValueError("总速率门限必须为有限正数")
+    p = mimo_params(mimo_configuration, overload_precoding, modulation, bandwidth_ghz,
+                    code_type, ldpc_rate, polarization)
+    p.update(enable_awgn=False)
+    result = _rate_result("total_phy_rate", p, float(threshold_tbps)*1e12)
+    streams, ports = int(p.get("num_spatial_streams")), int(p.get("num_tx"))
+    coding_label = f"{code_type}({ldpc_rate})" if str(code_type).upper() == "LDPC" else str(code_type)
+    configuration = f"{ports}×{ports} MIMO / {streams}流 / {'过载预编码' if overload_precoding else '空间复用'} / {modulation} / {coding_label} / {bandwidth_ghz:g}GHz"
+    result["data"].update(configuration=configuration, phy_params=p._params.copy(), physical_ports=ports,
+        logical_streams=streams, overload_precoding=bool(overload_precoding),
+        polarization=polarization if overload_precoding else "single",
+        frame_information_bits=result["data"]["information_bits"])
+    result["summary"].insert(0, dict(label="链路配置", value=configuration))
+    result["summary"].insert(1, dict(label="帧结构", value=f"FFT{p.get('subwave_num')} / CP{p.get('gi_length')} / 数据块{p.get('subframe_ofdm_num')}"))
+    result["table"]["rows"].insert(1, ["空间流数", str(streams), f"{ports}×{ports} MIMO", "参考"])
+    return result
+
+
+def _run_legacy_total_phy_rate_test(threshold_tbps: float = 0.5) -> Dict[str, Any]:
     """固定验收配置：256QAM、1024 子载波、2×2 MIMO、LDPC(11/15)，CP 长度 32。
 
     该配置与参数配置页同配置（MIMO-OFDM / 256QAM / 1024 子载波 /

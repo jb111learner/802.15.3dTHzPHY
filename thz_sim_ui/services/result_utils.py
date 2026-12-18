@@ -23,10 +23,15 @@ def build_simulation_result_path(
 
 def compute_theoretical_phy_rate(params) -> float:
     """按调制、编码和实际帧结构计算理论物理层速率。"""
+    from utils.PolarizedMIMO import is_polarized, nominal_rate
+    if is_polarized(params):
+        return nominal_rate(params)
     symbol_rate = float(params.get("sample_rate"))
     bits_per_symbol = int(params.get("NCBPS"))
     streams = int(params.get("num_spatial_streams", 1)) if params.get("enable_mimo") else 1
-    if str(params.get("code_type", "")).upper() == "RS":
+    if str(params.get("code_type", "")).upper() == "NONE":
+        k = n = 1.
+    elif str(params.get("code_type", "")).upper() == "RS":
         k = float(params.get("rs_packet_size"))
         n = k + float(params.get("rs_nsym"))
     else:
@@ -44,7 +49,7 @@ def compute_theoretical_phy_rate(params) -> float:
             data_symbols = n_symbols - n_pilots
             blocks_per_stream = math.ceil(data_symbols / streams)
             frame_symbols = int(params.get("mimo_guard_samples", 32)) * 2
-            frame_symbols += (2 + 2 + blocks_per_stream) * (n_sc + gi)
+            frame_symbols += (2 + int(params.get("num_tx", 2)) + blocks_per_stream) * (n_sc + gi)
             payload_symbols_per_stream = data_symbols * n_sc / streams
         else:
             preamble = 3328 if str(params.get("Preamble_type")) == "short" else 5120

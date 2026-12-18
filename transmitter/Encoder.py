@@ -13,9 +13,13 @@ class Encoder(FixedPointMixin):
         self._init_fixed(params, "tx.encoder")
         self.params = params
         self.code_type = self.params.get("code_type")
-        if self.code_type not in ["RS", "LDPC"]:
-            raise ValueError("当前仅支持RS编码, LDPC编码")
-        if self.code_type == "RS":
+        if self.code_type not in ["RS", "LDPC", "NONE"]:
+            raise ValueError("当前仅支持 RS、LDPC 或 NONE（无编码）")
+        if self.code_type == "NONE":
+            self.encoder = None
+            self.nsym, self.packet_size, self.encoded_packet_size = 0, 1, 1
+            self.efficiency = 1.
+        elif self.code_type == "RS":
             self.encoder = RSCoder(self.params)
             self.nsym = self.encoder.nsym
             self.packet_size = self.encoder.packet_size
@@ -71,6 +75,14 @@ class Encoder(FixedPointMixin):
         self.frame_bit_num = data_dict["frame_bit_num"] * (self.packet_size + self.nsym) / self.packet_size
         self.frame_num = data_dict["frame_num"] 
         self.padding_bit_num = data_dict["padding_bit_num"]   
+        from utils.PolarizedMIMO import is_polarized
+        if is_polarized(self.params):
+            product = int(data_dict["frame_bit_num"])*self.encoded_packet_size
+            if product % self.packet_size:
+                raise ValueError("双极化帧的信息长度必须与码块对齐")
+            self.frame_bit_num = product//self.packet_size
+            self.bit_length = self.frame_bit_num*self.frame_num
+            self.duration = self.bit_length/self.sample_rate
 
     def encode(self, data_dict):
         """
@@ -79,7 +91,7 @@ class Encoder(FixedPointMixin):
         """
         self._verification_data(data_dict)
         bits = data_dict["signal_stream"]
-        bits_encoded = self.encoder.encode(bits)
+        bits_encoded = bits.copy() if self.code_type == "NONE" else self.encoder.encode(bits)
 
         if len(bits_encoded) != round(self.bit_length):
             raise ValueError(f"编码后比特长度不匹配：期望 {round(self.bit_length)}，实际 {len(bits_encoded)}")

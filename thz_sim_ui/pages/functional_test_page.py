@@ -1,5 +1,5 @@
 """
-功能测试页面 — 调制、波形、编码、浮点精度、物理层速率与功能校准。
+功能测试页面 — 调制、波形、编码、浮/定点精度、物理层速率与功能校准。
 
 八个功能可独立选择运行：页面自带「运行测试」按钮，测试在后台
 FunctionalTestWorker(QThread) 中执行，结果经 Qt 信号回传并渲染到右侧结果栏。
@@ -95,7 +95,7 @@ class FunctionalTestPage(WorkbenchPage):
             "时域波形测试",
             "功率谱测试",
             "编码技术测试",
-            "浮点精度验证",
+            "浮/定点精度验证",
             "单链路物理层速率测试",
             "总物理层速率测试",
             "调制编码功能正确性验证",
@@ -116,6 +116,9 @@ class FunctionalTestPage(WorkbenchPage):
         self.param_stack.addWidget(self._build_total_rate_params())
         self.param_stack.addWidget(self._build_calibration_params())
         self.param_stack.addWidget(self._build_ber_params())
+        for label in self.param_stack.findChildren(QLabel):
+            if "接口已预留" in label.toolTip():
+                label.setToolTip(label.text())
         self.add_left_widget(self.param_stack)
 
         self.run_button = QPushButton("运行测试")
@@ -430,22 +433,59 @@ class FunctionalTestPage(WorkbenchPage):
         return wrap
 
     def _build_precision_params(self) -> QWidget:
-        self.prec_mode = combo(["SC", "OFDM"])
+        from thz_sim_ui.services.functional_phy import PRECISION_MODES
+        self.prec_mode = combo(list(PRECISION_MODES))
+        self.prec_polarization = combo(["四空间位置单极化", "两空间位置双极化"])
         self.prec_duration = dspin(1e-7, 1e-4, 1e-6, decimals=7)
         self.prec_snr = dspin(-20.0, 60.0, 24.0, decimals=1)
-        box = make_form_group("浮点精度验证参数", [
+        box = make_form_group("浮/定点精度验证参数", [
             ("链路模式", self.prec_mode),
+            ("4×4 物理结构", self.prec_polarization),
             ("时长 (s)", self.prec_duration),
             ("SNR (dB)", self.prec_snr),
         ])
-        hint = QLabel(
-            "运行一次短链路（TX→信道→RX），逐模块校验浮点信号输出数据类型"
-            "（期望：波形符号 complex128、LLR 与噪声方差 float64；"
-            "uint8 比特阶段与未启用模块不参与）。"
-        )
+        hint = QLabel("运行 TX→信道→RX。浮点检查 complex128/float64；定点检查实际整数内核覆盖和各节点 W/F 格式。"
+            "24/18为混合精度配置，LDPC消息12/5，详细格式列在结果中。2×2仅双流单极化空间复用；4×4预编码为六流。"
+            "SC/SISO按时长运行，MIMO运行一完整帧。验证通过表示运算精度配置生效，BER另列。")
         hint.setWordWrap(True)
         hint.setObjectName("CardHint")
-        return self._wrap_with_hint(box, hint)
+        def changed():
+            self.prec_polarization.setEnabled(self.prec_mode.currentIndex() == 3)
+            self.prec_duration.setEnabled(self.prec_mode.currentIndex() < 2)
+        self.prec_mode.currentIndexChanged.connect(changed)
+        changed()
+        wrap = self._wrap_with_hint(box, hint)
+        wrap.layout().insertWidget(1, self._build_numeric_params("prec"))
+        return wrap
+
+    def _build_numeric_params(self, prefix):
+        from thz_sim_ui.services.functional_phy import FIXED_FORMATS
+        mode, fmt = combo(["浮点", "定点"]), combo([v[0] for v in FIXED_FORMATS]+["自定义"])
+        fmt.setCurrentIndex(2)
+        word, frac = spin(8, 32, 24), spin(0, 23, 18)
+        for name, widget in (("numeric_mode", mode), ("format", fmt), ("word_length", word), ("fractional_length", frac)):
+            setattr(self, prefix+"_"+name, widget)
+        def changed():
+            fixed, custom = mode.currentText() == "定点", fmt.currentIndex() == 3
+            if not custom:
+                _, w, f = FIXED_FORMATS[fmt.currentIndex()]
+                word.setValue(w)
+                frac.setMaximum(min(w-1, 29))
+                frac.setValue(f)
+            fmt.setEnabled(fixed)
+            word.setEnabled(fixed and custom)
+            frac.setEnabled(fixed and custom)
+        mode.currentIndexChanged.connect(changed)
+        fmt.currentIndexChanged.connect(changed)
+        word.valueChanged.connect(lambda w: frac.setMaximum(min(w-1, 29)))
+        changed()
+        return make_form_group("数值精度", [("数值模式", mode), ("定点格式 W/F", fmt),
+            ("总字长（含符号位）", word), ("小数位", frac)])
+
+    def _numeric_payload(self, prefix):
+        return dict(numeric_mode=getattr(self, prefix+"_numeric_mode").currentText(),
+            word_length=getattr(self, prefix+"_word_length").value(),
+            fractional_length=getattr(self, prefix+"_fractional_length").value())
 
     def _build_single_rate_params(self) -> QWidget:
         self.single_rate_mode = combo(["OFDM", "SC"])
@@ -468,20 +508,43 @@ class FunctionalTestPage(WorkbenchPage):
         return self._wrap_with_hint(box, hint)
 
     def _build_total_rate_params(self) -> QWidget:
-        self.total_rate_configuration = combo([
-            "256QAM / 1024 子载波 / 2×2 MIMO / LDPC(11/15)"
-        ])
-        self.total_rate_configuration.setEnabled(False)
-        self.total_rate_threshold = dspin(0.1, 2.0, 0.5, decimals=3, suffix=" Tbps")
-        box = make_form_group("总物理层速率固定验收配置", [
-            ("PHY 配置", self.total_rate_configuration),
+        self.total_rate_mimo = combo(["2X2MIMO", "4X4MIMO"])
+        self.total_rate_precoding = combo(["关闭", "开启"])
+        self.total_rate_polarization = combo(["四空间位置单极化", "两空间位置双极化"])
+        self.total_rate_modulation = combo(["256QAM", "64QAM", "16QAM", "QPSK"])
+        self.total_rate_bandwidth = dspin(1., 200., 60., decimals=1, suffix=" GHz")
+        self.total_rate_code = combo(["LDPC", "RS", "NONE"])
+        self.total_rate_ldpc = combo(["11/15", "14/15"])
+        self.total_rate_threshold = dspin(0.001, 10.0, 0.5, decimals=3, suffix=" Tbps")
+        box = make_form_group("总物理层速率参数", [
+            ("MIMO配置", self.total_rate_mimo),
+            ("过载预编码", self.total_rate_precoding),
+            ("过载物理结构", self.total_rate_polarization),
+            ("调制方式", self.total_rate_modulation),
+            ("带宽 / 采样率", self.total_rate_bandwidth),
+            ("信道编码", self.total_rate_code),
+            ("LDPC码率", self.total_rate_ldpc),
             ("验收门限", self.total_rate_threshold),
         ])
-        hint = QLabel(
-            "固定采用 60 GBd、256QAM、1024 子载波、2×2 双空间流、"
-            "LDPC(1440,1056) 11/15，CP 长度 32；"
-            "实际速率 = 信息比特数 ÷ 波形持续时间。"
-        )
+        def changed():
+            four = self.total_rate_mimo.currentIndex() == 1
+            if not four:
+                self.total_rate_precoding.setCurrentIndex(0)
+            self.total_rate_precoding.setEnabled(four)
+            overloaded = four and self.total_rate_precoding.currentIndex() == 1
+            self.total_rate_polarization.setEnabled(overloaded)
+            if overloaded:
+                self.total_rate_modulation.setCurrentText("256QAM")
+                self.total_rate_code.setCurrentText("LDPC")
+                self.total_rate_ldpc.setCurrentText("14/15")
+            self.total_rate_modulation.setEnabled(not overloaded)
+            self.total_rate_code.setEnabled(not overloaded)
+            self.total_rate_ldpc.setEnabled(not overloaded and self.total_rate_code.currentText() == "LDPC")
+        for control in (self.total_rate_mimo, self.total_rate_precoding, self.total_rate_code):
+            control.currentIndexChanged.connect(changed)
+        changed()
+        hint = QLabel("运行所选配置的实际发射链路，按信息比特数 ÷ 发射波形时长统计总PHY速率，包含同步、训练、CP和保护间隔。"
+            "2×2为双流单极化；4×4关闭预编码为四流，开启为六流过载软检测配置（256QAM、LDPC14/15）。")
         hint.setWordWrap(True)
         hint.setObjectName("CardHint")
         return self._wrap_with_hint(box, hint)
@@ -525,10 +588,14 @@ class FunctionalTestPage(WorkbenchPage):
         self.ber_snr_max = dspin(-20.0, 100.0, 20.0, decimals=1, suffix=" dB")
         self.ber_snr_step = dspin(0.1, 10.0, 1.0, decimals=1, suffix=" dB")
         self.ber_seed = spin(0, 2147483647, 2026)
-        self.ber_quick_bits = spin(100000, 10000000, 3000000)
+        self.ber_quick_bits = spin(100000, 1000000000, 40000000)
         self.ber_quick_bits.setSingleStep(100000)
-        self.ber_quick_errors = spin(10, 10000, 100)
+        self.ber_quick_errors = spin(10, 10000, 500)
         self.ber_quick_errors.setSingleStep(10)
+        self.ber_min_bits = spin(100000, 1000000000, 1000000)
+        self.ber_zero_bits = spin(100000, 1000000000, 10000000)
+        self.ber_error_frames = spin(1, 1000, 20)
+        numeric_box = self._build_numeric_params("ber")
 
         config_box = make_form_group("测试配置选择", [
             ("链路配置", self.ber_config_combo)])
@@ -539,12 +606,15 @@ class FunctionalTestPage(WorkbenchPage):
         ])
         scan_box = make_form_group("扫描控制", [
             ("每点最大比特数", self.ber_quick_bits),
+            ("每点最少比特数", self.ber_min_bits),
             ("每点最少误码数", self.ber_quick_errors),
+            ("每点最少出错帧", self.ber_error_frames),
+            ("零误码最少比特数", self.ber_zero_bits),
             ("随机种子", self.ber_seed),
         ])
         hint = QLabel(
-            "严格按 SNR 扫描范围逐点仿真（无早停、无 95% 置信验证）："
-            "每个点按每点最大比特数与最少误码数逐试次累计实测误码率，"
+            "完整扫描全部 SNR 点，每点至少20次独立试验；满足最少比特、误码与出错帧门限后停止该点，或达到最大比特数。"
+            "零误码点按单独比特门限累计，不能将零误码当作实测BER=1e-6。"
             "无误码点直接在图上标注「无误码」；SNR 与 Eb/N0 两张曲线图"
             "均完整绘制，目标 BER=1e-6 以红色虚线标出。"
             "切换配置会载入对应链路说明并恢复默认 SNR 扫描范围（可自由修改）。"
@@ -557,7 +627,7 @@ class FunctionalTestPage(WorkbenchPage):
         layout = QVBoxLayout(wrap)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        for widget in (config_box, self.ber_link_box, snr_box, scan_box, hint):
+        for widget in (config_box, self.ber_link_box, numeric_box, snr_box, scan_box, hint):
             layout.addWidget(widget)
         self.ber_config_combo.currentIndexChanged.connect(self._on_ber_config_changed)
         self._on_ber_config_changed(0)
@@ -576,6 +646,9 @@ class FunctionalTestPage(WorkbenchPage):
         self.ber_snr_min.setValue(snr_min)
         self.ber_snr_max.setValue(snr_max)
         self.ber_snr_step.setValue(snr_step)
+        tbps = str(option_key).startswith("tbps1_")
+        self.ber_quick_bits.setValue(100000000 if tbps else 40000000)
+        self.ber_zero_bits.setValue(40000000 if tbps else 10000000)
 
     @staticmethod
     def _wrap_with_hint(box: QWidget, hint: QWidget) -> QWidget:
@@ -1032,15 +1105,18 @@ class FunctionalTestPage(WorkbenchPage):
             return
         # 单配置扫描：进度按当前链路配置已完成的扫描点计算。
         point_index = int(progress.get("point_index", 0))
-        point_count = max(1, int(progress.get("point_count", 11)))
-        local = min(0.98, point_index / point_count) if point_index else 0.0
+        point_count = max(1, int(progress.get("point_count", 1)))
+        fraction = (min(.99, int(progress.get("total_bits", 0))/max(1, int(progress.get("point_max_bits", 1))))
+                    if progress.get("phase") == "扫描" else 0.)
+        local = min(.99, (point_index+fraction)/point_count)
         percent = int(100.0 * local)
         self.ber_progress.setValue(min(percent, 99))
         self.ber_progress_label.setText(
             f"{progress.get('config_label', '-')}｜{progress.get('phase', '-')}｜"
             f"SNR={float(progress.get('snr_db', 0.0)):.1f} dB｜"
             f"误码 {int(progress.get('total_errors', 0))} / "
-            f"{int(progress.get('total_bits', 0)):,} bit"
+            f"{int(progress.get('total_bits', 0)):,} bit｜"
+            f"试验 {int(progress.get('independent_runs', 0))} 次｜出错帧 {int(progress.get('error_frames', 0))}"
         )
 
     def _build_payload(self, test_type: str) -> dict:
@@ -1112,9 +1188,11 @@ class FunctionalTestPage(WorkbenchPage):
             return {"config_text": config_text}
         if test_type == "precision":
             return {
-                "link_mode": "sc-fde" if self.prec_mode.currentText() == "SC" else "ofdm",
+                "link_mode": self.prec_mode.currentText(),
                 "duration": self.prec_duration.value(),
                 "SNRdB": self.prec_snr.value(),
+                "polarization": "dual" if self.prec_mode.currentIndex() == 3 and self.prec_polarization.currentIndex() else "single",
+                **self._numeric_payload("prec"),
             }
         if test_type == "single_link_rate":
             return {
@@ -1126,7 +1204,12 @@ class FunctionalTestPage(WorkbenchPage):
                 "threshold_gbps": self.single_rate_threshold.value(),
             }
         if test_type == "total_phy_rate":
-            return {"threshold_tbps": self.total_rate_threshold.value()}
+            return dict(threshold_tbps=self.total_rate_threshold.value(),
+                mimo_configuration="4x4" if self.total_rate_mimo.currentIndex() else "2x2",
+                overload_precoding=self.total_rate_precoding.currentIndex() == 1,
+                polarization="dual" if self.total_rate_precoding.currentIndex() == 1 and self.total_rate_polarization.currentIndex() else "single",
+                modulation=self.total_rate_modulation.currentText(), bandwidth_ghz=self.total_rate_bandwidth.value(),
+                code_type=self.total_rate_code.currentText(), ldpc_rate=self.total_rate_ldpc.currentText())
         if test_type == "ber":
             return {
                 "config_key": self.ber_config_combo.currentData(),
@@ -1135,7 +1218,12 @@ class FunctionalTestPage(WorkbenchPage):
                 "snr_step": self.ber_snr_step.value(),
                 "quick_max_bits": self.ber_quick_bits.value(),
                 "quick_min_errors": self.ber_quick_errors.value(),
+                "min_point_bits": self.ber_min_bits.value(),
+                "min_point_runs": 20,
+                "min_error_frames": self.ber_error_frames.value(),
+                "zero_error_bits": self.ber_zero_bits.value(),
                 "random_seed": self.ber_seed.value(),
+                **self._numeric_payload("ber"),
             }
         return {
             "bits_per_point": self.calibration_bits.value(),
@@ -1556,11 +1644,7 @@ class FunctionalTestPage(WorkbenchPage):
             "时域波形测试": self._build_payload("waveform_time"),
             "功率谱测试": self._build_payload("waveform_spectrum"),
             "编码类型": self.codec_type_combo.currentText(),
-            "精度验证": {
-                "链路模式": self.prec_mode.currentText(),
-                "时长": self.prec_duration.value(),
-                "SNRdB": self.prec_snr.value(),
-            },
+            "精度验证": self._build_payload("precision"),
             "单链路物理层速率测试": self._build_payload("single_link_rate"),
             "总物理层速率测试": self._build_payload("total_phy_rate"),
             "调制编码功能正确性验证": self._build_payload("function_calibration"),

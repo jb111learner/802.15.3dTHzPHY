@@ -42,6 +42,8 @@ def load_project_config(project_name: str) -> dict | None:
 
 # 对比表中展示的参数（不含自变量 SNR）
 MATRIX_PARAMS = [
+    ("MIMO传输方案", "MIMO方案"),
+    ("MIMO逻辑流数", "逻辑流"),
     ("波形类型", "波形"),
     ("调制方式", "调制"),
     ("信道编码类型", "编码"),

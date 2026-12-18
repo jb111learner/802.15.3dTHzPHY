@@ -325,6 +325,13 @@ class THzReceiver(FixedReceiverMixin, BaseReceiver):
             self.rx_cfo_fine = self.mimo_processor.compensated_signal
             self.rx_equalized = sig
             self.noise_var = max(float(sig.get("noise_var", 0.0)), 1e-12)
+            if "joint_llrs" in sig:
+                soft = dict(self.transmitter.coded_bits_dict)
+                soft.update(signal_stream=sig["joint_llrs"], signal_length=len(sig["joint_llrs"]),
+                            input_is_soft=True, llr_input_kind="soft")
+                soft["duration_seconds"] = soft["signal_length"]/soft["sample_rate_Hz"]
+                self.llr_dict = soft
+                return self.decode(soft)
             sig = self.demodulate(sig)
             return self.decode(sig)
 

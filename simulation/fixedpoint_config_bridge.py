@@ -57,7 +57,15 @@ def map_numeric_ui_parameters(ui_params, phy_params=None):
             iq_enabled = phy.get("enable_iq_compensation", ui_params.get("enable_iq_compensation", True))
             if "IQ补偿" in ui_params:
                 iq_enabled = ui_params["IQ补偿"] == "是"
-            for name in OPERATION_MODULES[link]:
+            from utils.PolarizedMIMO import SCHEMES
+            frequency_polarized = link == "mimo" and phy.get("mimo_scheme", ui_params.get("mimo_scheme")) in SCHEMES
+            selected_modules = ("tx.modulator", "ldpc.decoder") if frequency_polarized else OPERATION_MODULES[link]
+            if frequency_polarized and str(phy.get("mimo_scheme",ui_params.get("mimo_scheme", ""))).endswith("soft_ldpc"):
+                selected_modules += ("mimo.tx.polarized_precoder", "mimo.rx.polarized_detector")
+                if phy.get("mimo_waveform_mode", False):
+                    selected_modules += ("mimo.tx.ifft", "mimo.rx.fft", "mimo.rx.channel_estimation",
+                                         "mimo.rx.synchronization", "mimo.rx.cfo", "mimo.rx.iq", "mimo.rx.noise_estimator")
+            for name in selected_modules:
                 modules.setdefault(name, {}).update(enabled=True, arithmetic_level="operation")
             if link == "ofdm" and iq_enabled:
                 for name in ("ofdm.rx.iq", "rx.iq.blind", "rx.iq.configured"):

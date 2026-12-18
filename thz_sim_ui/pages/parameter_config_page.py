@@ -11,6 +11,7 @@ from thz_sim_ui.widgets.charts import TextSummaryCard
 from thz_sim_ui.widgets.common import PlaceholderList, TwoColumnMetricGrid
 from thz_sim_ui.widgets.forms import combo, dspin, line, make_form_group, spin
 from thz_sim_ui.widgets.workbench import WorkbenchPage
+from utils.PolarizedMIMO import SCHEMES, UI_SCHEMES, LEGACY_SCHEME, LEGACY_LABEL, MODEL_NOTE, preset, scheme_from_ui
 
 # ── P01–P12 参数测试模版 ──────────────────────────────────────────
 PRESET_TABLE = {
@@ -27,6 +28,9 @@ PRESET_TABLE = {
     "P11 — OFDM + 64QAM + RS + AWGN":    {"链路模式": "SISO-OFDM", "调制": "64QAM", "编码": "RS（11,15）",      "信道": "AWGN"},
     "P12 — OFDM + 64QAM + LDPC + AWGN":  {"链路模式": "SISO-OFDM", "调制": "64QAM", "编码": "LDPC（1344,1440）", "信道": "AWGN"},
 }
+for index, (scheme, label) in enumerate(UI_SCHEMES.items(), 13):
+    PRESET_TABLE[f"P{index:02d} — {label}"] = {"链路模式": "MIMO-OFDM", "调制": "256QAM",
+        "编码": "LDPC（1344,1440）" if scheme.endswith("soft_ldpc") else "无编码", "MIMO方案": scheme, "信道": "LOS+AWGN"}
 PRESET_KEYS = list(PRESET_TABLE.keys())
 
 # ── 调制阶数映射 ──────────────────────────────────────────────────
@@ -38,6 +42,7 @@ CODE_RATE = {
     "RS（11,15）":       (11, 15),
     "LDPC（1344,1440）": (1344, 1440),
     "LDPC（1056,1440）": (1056, 1440),
+    "无编码":             (1, 1),
 }
 
 # ── 前导码长度 (SYNC + SFD + CES) ─────────────────────────────────
@@ -62,6 +67,16 @@ class ParameterConfigPage(WorkbenchPage):
         # 链路参数
         # =================================================================
         self.link_mode = combo(["SC", "SISO-OFDM", "MIMO-OFDM"])
+        self.mimo_scheme = combo(list(UI_SCHEMES.values()))
+        self.mimo_tx_ports = spin(1, 8, 2)
+        self.mimo_rx_ports = spin(1, 8, 2)
+        self.mimo_streams = spin(1, 12, 2)
+        self.mimo_distance = dspin(.01, 10000, 10., suffix=" m")
+        self.mimo_spacing = dspin(0, 10, 0., decimals=6, suffix=" m")
+        self.mimo_spacing.setToolTip("0 表示按 sqrt(波长×距离/2) 自动配置间距")
+        self.mimo_model_note = QLabel()
+        self.mimo_model_note.setWordWrap(True)
+        self._mimo_extra = {}
         self.bandwidth = dspin(1, 200, 30, suffix="GHz")
         self.fc = dspin(0.1, 10000, 1000, suffix="GHz")
 
@@ -177,6 +192,13 @@ class ParameterConfigPage(WorkbenchPage):
             ])
         )
 
+        self._mimo_group = make_form_group("MIMO 传输方案", [("传输方案", self.mimo_scheme)])
+        for internal in (self.mimo_tx_ports, self.mimo_rx_ports, self.mimo_streams,
+                         self.mimo_distance, self.mimo_spacing, self.mimo_model_note):
+            internal.hide()
+        self.add_left_widget(self._mimo_group)
+        self.mimo_scheme.currentTextChanged.connect(self._on_mimo_scheme_changed)
+        self.link_mode.currentTextChanged.connect(self._on_mimo_link_changed)
         self.add_left_widget(
             make_form_group("任务运行参数", [
                 ("随机种子策略", self.seed_strategy),
@@ -288,6 +310,7 @@ class ParameterConfigPage(WorkbenchPage):
             return
         self._refresh_guard = True
         try:
+            self._update_mimo_state()
             p = self._collect_params()
             self._refresh_overview(p)
             self._refresh_rate(p)
@@ -299,6 +322,7 @@ class ParameterConfigPage(WorkbenchPage):
     def _refresh_all(self) -> None:
         """立即刷新（初始化时调用）"""
         self._update_fixed_visibility()
+        self._update_mimo_state()
         self._refresh_guard = True
         try:
             p = self._collect_params()
@@ -323,13 +347,62 @@ class ParameterConfigPage(WorkbenchPage):
                     "SC 自适应 IQ 等尚未支持的模块仍按覆盖报告标注。"
                     "SISO-OFDM 支持整数 IQ 联合补偿和相位跟踪；不支持的整数配置会报错。",
         }[mode])
+        if self.link_mode.currentText() == "MIMO-OFDM" and self._scheme_id() in SCHEMES:
+            self.numeric_mode_note.setText({"浮点": "MIMO 时域链路使用浮点运算。",
+                "量化仿真": "对星座、预编码、频域接收量和 LLR 等节点做边界量化。",
+                "定点": "使用整数预编码、同步、FFT、信道估计、频偏补偿、联合软检测和 LDPC。几何与模态系数预先生成，覆盖报告标注实际运算范围。"}[mode])
+
+    def _scheme_id(self):
+        return scheme_from_ui({"MIMO传输方案": self.mimo_scheme.currentText()})
+
+    def _on_mimo_link_changed(self, text):
+        if text == "MIMO-OFDM" and self._scheme_id() in SCHEMES:
+            self._on_mimo_scheme_changed()
+
+    def _on_mimo_scheme_changed(self, *_args):
+        scheme = self._scheme_id()
+        if scheme not in SCHEMES:
+            ports = 2
+            self.mimo_tx_ports.setValue(ports)
+            self.mimo_rx_ports.setValue(ports)
+            self.mimo_streams.setValue(ports)
+            self._update_mimo_state()
+            self._schedule_refresh()
+            return
+        cfg = preset(scheme)
+        values = self.get_all_parameters()
+        values.update({"链路模式": "MIMO-OFDM", "MIMO传输方案": UI_SCHEMES[scheme],
+            "MIMO发射端口数": 4, "MIMO接收端口数": 4, "MIMO逻辑流数": cfg["num_spatial_streams"],
+            "带宽": 30., "载频": 1000., "采样率": 30000., "OFDM子载波数": "1024",
+            "CP长度": 32, "单帧OFDM符号数": 45, "块状导频索引": "[]", "过采样率": "1x",
+            "调制方式": "256QAM", "信道编码类型": "LDPC（1344,1440）" if scheme.endswith("soft_ldpc") else "无编码",
+            "信道估计与均衡": "是",
+            "_mimo_params": {k: cfg[k] for k in ("ldpc_max_iter", "ldpc_decode_algorithm", "ldpc_min_sum_alpha", "ldpc_llr_clip")}})
+        self.set_all_parameters(values)
+
+    def _update_mimo_state(self):
+        mimo = self.link_mode.currentText() == "MIMO-OFDM"
+        polarized = mimo and self._scheme_id() in SCHEMES
+        self._mimo_group.setVisible(mimo)
+        for editor in (self.mimo_tx_ports, self.mimo_rx_ports, self.mimo_streams):
+            editor.setEnabled(mimo and not polarized)
+        for editor in (self.mimo_distance, self.mimo_spacing):
+            editor.setEnabled(polarized)
+        for editor in (self.modulation, self.coding, self.oversampling_factor, self.pilot_indexes,
+                       self.sample_rate):
+            editor.setEnabled(not polarized)
+        if polarized:
+            if self.sample_rate.value() != self.bandwidth.value()*1000:
+                self.sample_rate.setValue(self.bandwidth.value()*1000)
+        self.mimo_model_note.clear()
 
     def _collect_params(self) -> dict:
         """收集所有当前参数值"""
         mode_str = self.link_mode.currentText()   # SC / SISO-OFDM / MIMO-OFDM
         is_ofdm = mode_str != "SC"
         is_mimo = mode_str == "MIMO-OFDM"
-        n_streams = 2 if is_mimo else 1           # MIMO 双流并行发送
+        polarized = is_mimo and self._scheme_id() in SCHEMES
+        n_streams = self.mimo_streams.value() if is_mimo else 1
         mod_str = self.modulation.currentText()
         code_str = self.coding.currentText()
         nbps = MOD_ORDER.get(mod_str, 1)
@@ -360,7 +433,7 @@ class ParameterConfigPage(WorkbenchPage):
 
         # frame_bit_num (对齐 DataProcesser.frame_process 的校验逻辑)
         if is_ofdm:
-            frame_bits_raw = nbps * n_data_sym * n_sc * eta_c
+            frame_bits_raw = nbps * n_data_sym * n_sc * eta_c * (n_streams if polarized else 1)
         else:
             frame_bits_raw = nbps * n_sc * n_sym * eta_c
         frame_bit_num = round(frame_bits_raw)
@@ -369,20 +442,26 @@ class ParameterConfigPage(WorkbenchPage):
         # 补零计算 (参考 DataProcesser.frame_process)
         total_bits = int(rs * nbps * self.duration.value() * 1e-3)  # Rs(MBd) × Nb × dur(ms)
         pad_bits = 0 if not need_pad else (frame_bit_num - (total_bits % frame_bit_num)) % frame_bit_num
+        if polarized and frame_bit_num > 0:
+            pad_bits = (-total_bits) % frame_bit_num
         total_frames = (
             (total_bits + pad_bits) // frame_bit_num if frame_bit_num > 0 else 0
         )
 
         # ── 帧结构 / 帧效率 ──
-        if is_mimo:
+        if polarized:
+            n_data *= n_streams
+            n_frame = (n_sym+6)*(n_sc+cp_len)+32
+            eta_f = n_sym*n_sc/n_frame
+        elif is_mimo:
             # MIMO 帧结构（与发射端逐帧组帧一致）：
             #   每帧 = 保护间隔 64 + (2 SYNC + 2 训练 + 每流数据块) × (n_sc+cp)
             #   数据块数 = ceil(n_data_sym / 2)（每流 n_data_sym×n_sc/2 符号）
             # 帧效率按单流时间线计算（帧长为时间量纲，n_data 为两流符号总数，
             # 取单流符号数 n_data/2），保证 ηf ≤ 1、R ≤ R0。
             import math as _math
-            blocks_per_stream = _math.ceil(n_data_sym / 2)
-            n_frame = 64 + (2 + 2 + blocks_per_stream) * (n_sc + cp_len)
+            blocks_per_stream = _math.ceil(n_data_sym / n_streams)
+            n_frame = 64 + (2 + self.mimo_tx_ports.value() + blocks_per_stream) * (n_sc + cp_len)
             eta_f = (n_data / n_streams) / n_frame if n_frame > 0 else 0.0
         elif is_ofdm:
             n_frame = preamble_len + (n_sc + cp_len) * n_sym
@@ -402,9 +481,11 @@ class ParameterConfigPage(WorkbenchPage):
             eta_pilot = 1.0
         # MIMO 双流使谱效翻倍
         eta_se_theory = eta_c * nbps * eta_cp * eta_pilot * n_streams
+        if polarized:
+            eta_se_theory = eta_c * nbps * eta_f * n_streams
 
         return {
-            "is_ofdm": is_ofdm, "is_mimo": is_mimo, "n_streams": n_streams,
+            "is_ofdm": is_ofdm, "is_mimo": is_mimo, "n_streams": n_streams, "polarized": polarized,
             "mod_str": mod_str, "code_str": code_str,
             "nbps": nbps, "K": k, "N": n, "eta_c": eta_c,
             "preamble_len": preamble_len, "cp_len": cp_len,
@@ -442,7 +523,7 @@ class ParameterConfigPage(WorkbenchPage):
             ("带宽设置", f"{p['bandwidth']:.1f} GHz"),
             ("理论谱效", f"{p['eta_se_theory']:.2f} bit/s/Hz"),
         ])
-        mimo_note = "（2 流）" if p["is_mimo"] else ""
+        mimo_note = f"（{p['n_streams']} 流）" if p["is_mimo"] else ""
         summary = PlaceholderList("当前配置摘要", [
             p["link_mode"] + mimo_note, p["modulation"], p["coding"],
             f"前导: {p['preamble']}", f"扰码: {p['scrambling']}",
@@ -473,10 +554,12 @@ class ParameterConfigPage(WorkbenchPage):
             f"调制层速率 = {R0/1e9:.2f} Gbps",
         ])
         net_card = TextSummaryCard("理论速率 R", [
-            f"前导码: {p['preamble']} → {p['preamble_len']} symbols" if not p["is_mimo"] else "帧结构: 保护 + 2 SYNC + 2 训练 + 数据块 ×2 流",
+            f"前导码: {p['preamble']} → {p['preamble_len']} symbols" if not p["is_mimo"] else
+            f"时域六流链路：同步、训练、数据与 CP" if p["polarized"] else
+            f"帧结构: 保护 + 2 SYNC + {self.mimo_tx_ports.value()} 训练 + 数据块 ×{p['n_streams']} 流",
             f"编码效率 ηc = {p['eta_c']:.4f}",
             f"帧效率 ηf = {p['eta_f']:.4f}"
-            + ("（单流时间线，含逐帧 SYNC/训练开销）" if p["is_mimo"] else ""),
+            + ("（含同步、训练与 CP 开销）" if p["polarized"] else "（单流时间线，含逐帧 SYNC/训练开销）" if p["is_mimo"] else ""),
             f"综合效率 η = {p['eta']:.4f}",
             f"R = {R/1e9:.2f} Gbps",
         ])
@@ -488,7 +571,7 @@ class ParameterConfigPage(WorkbenchPage):
             f"导频效率 ηpilot = {p['eta_pilot']:.4f}",
             f"编码效率 ηc = {p['eta_c']:.4f}",
             f"调制阶数 log₂M = {p['nbps']} bits/sym",
-            f"空间流数 = {p['n_streams']}（MIMO 谱效翻倍）" if p["is_mimo"] else "空间流数 = 1",
+            f"逻辑流数 = {p['n_streams']}" if p["is_mimo"] else "空间流数 = 1",
             f"η_SE = ηc × log₂M × ηcp × ηpilot × 流数 = {p['eta_se_theory']:.4f} bit/s/Hz",
         ])
         self._rate_layout.addWidget(se_card, 1, 0, 1, 2)
@@ -496,6 +579,18 @@ class ParameterConfigPage(WorkbenchPage):
     # ── 参数校验 ──
     def _refresh_validation(self, p: dict) -> None:
         rows = []
+        if p["is_mimo"] and not p["polarized"]:
+            valid_streams = p["n_streams"] == self.mimo_tx_ports.value() and p["n_streams"] <= self.mimo_rx_ports.value()
+            rows.append(("通过" if valid_streams else "错误", "MIMO 端口与流数",
+                         f"{self.mimo_tx_ports.value()} 发射 / {self.mimo_rx_ports.value()} 接收 / {p['n_streams']} 流",
+                         "原有空间复用要求流数等于发射端口数且不超过接收端口数"))
+        if p["polarized"] and "LDPC" in p["code_str"]:
+            coded_bits = p["n_sc"]*p["n_sym"]*p["n_streams"]*p["nbps"]
+            if coded_bits % 1440:
+                rows.append(("错误", "LDPC 码块对齐", f"每帧 {coded_bits} 编码比特不能被 1440 整除",
+                             "建议 OFDM 符号数取 15 的倍数"))
+            else:
+                rows.append(("通过", "LDPC 码块对齐", f"每帧 {coded_bits//1440} 个完整码块", "LDPC(1440,1344)"))
         # ① 帧比特数整数校验 (对齐 DataProcesser.frame_process)
         if p["need_pad"]:
             rows.append(("错误", "帧比特数",
@@ -528,7 +623,9 @@ class ParameterConfigPage(WorkbenchPage):
                      "用于吸收多径时延" if p["cp_len"] > 0 else "无保护间隔"))
 
         # ⑤ OFDM 导频校验
-        if p["is_ofdm"] and p["is_mimo"]:
+        if p["polarized"]:
+            rows.append(("提示", "MIMO 帧结构", "重复同步、四端口正交训练与六流数据", "同步、训练与 CP 计入速率"))
+        elif p["is_ofdm"] and p["is_mimo"]:
             rows.append(("提示", "导频索引",
                          "MIMO 模式不使用块状导频（内置 SYNC+训练符号）",
                          "导频索引仅影响帧比特数计算（n_data_sym = 符号数 − 导频数）"))
@@ -569,19 +666,25 @@ class ParameterConfigPage(WorkbenchPage):
     # ── 帧结构总览 ──
     def _refresh_frame_structure(self, p: dict) -> None:
         cp_total = p["cp_len"] * p["n_sym"]
-        if p["is_mimo"]:
+        if p["polarized"]:
+            ports_label = "1 / 2 / 3 / 4（单极化）" if self._scheme_id().startswith("singlepol") else "1H / 1V / 2H / 2V"
+            rows = [("波形", "时域 OFDM"), ("物理端口", ports_label),
+                    ("逻辑流数", str(p["n_streams"])), ("每流数据 OFDM 符号数", str(p["n_sym"])),
+                    ("CP 样点数（每个物理端口）", str(cp_total)), ("单帧时间线样点数", str(p["n_frame"])),
+                    ("同步／训练", "2 SYNC＋4 正交训练符号")]
+        elif p["is_mimo"]:
             import math as _math
-            blocks_per_stream = _math.ceil((p["n_sym"] - p["n_pilots"]) / 2)
+            blocks_per_stream = _math.ceil((p["n_sym"] - p["n_pilots"]) / p["n_streams"])
             rows = [
                 ("保护间隔（前 32 + 后 32 样点）", "64"),
                 (f"SYNC（2 × {p['n_sc']}+{p['cp_len']}）",
                  f"{2 * (p['n_sc'] + p['cp_len'])}"),
-                (f"训练（2 × {p['n_sc']}+{p['cp_len']}）",
-                 f"{2 * (p['n_sc'] + p['cp_len'])}"),
-                (f"数据块（每流 {blocks_per_stream} × {p['n_sc']}+{p['cp_len']}，2 流并行）",
-                 f"{2 * blocks_per_stream * (p['n_sc'] + p['cp_len'])}"),
+                (f"训练（{self.mimo_tx_ports.value()} × {p['n_sc']}+{p['cp_len']}）",
+                 f"{self.mimo_tx_ports.value() * (p['n_sc'] + p['cp_len'])}"),
+                (f"数据块（每流 {blocks_per_stream} × {p['n_sc']}+{p['cp_len']}，{p['n_streams']} 流并行）",
+                 f"{blocks_per_stream * (p['n_sc'] + p['cp_len'])}"),
                 ("帧总样点数（每帧均含上述开销）", f"{p['n_frame']}"),
-                (f"净数据符号（{p['n_sym'] - p['n_pilots']} × {p['n_sc']} × 2 流）",
+                (f"净数据符号（{p['n_streams']} 路逻辑流合计）",
                  f"{p['n_data']}"),
             ]
         elif p["is_ofdm"]:
@@ -613,6 +716,8 @@ class ParameterConfigPage(WorkbenchPage):
     # =================================================================
     def _refresh_sources(self):
         return [
+            self.mimo_scheme, self.mimo_tx_ports, self.mimo_rx_ports, self.mimo_streams,
+            self.mimo_distance, self.mimo_spacing,
             self.link_mode, self.modulation, self.coding,
             self.scrambling, self.preamble,
             self.ofdm_subcarriers, self.pilot_indexes,
@@ -636,6 +741,11 @@ class ParameterConfigPage(WorkbenchPage):
         if idx < 0 or idx >= len(PRESET_KEYS):
             return
         preset = PRESET_TABLE[PRESET_KEYS[idx]]
+        if "MIMO方案" in preset:
+            self.link_mode.setCurrentText("MIMO-OFDM")
+            self.mimo_scheme.setCurrentText(UI_SCHEMES[preset["MIMO方案"]])
+            self._on_mimo_scheme_changed()
+            return
         for name, widget in [("链路模式", self.link_mode),
                               ("调制", self.modulation),
                               ("编码", self.coding)]:
@@ -666,6 +776,10 @@ class ParameterConfigPage(WorkbenchPage):
             "参数测试模版": self.preset_mode.currentText(),
             "链路名称": self.link_name.text(),
             "链路模式": self.link_mode.currentText(),
+            "MIMO传输方案": self.mimo_scheme.currentText(),
+            "MIMO发射端口数": self.mimo_tx_ports.value(), "MIMO接收端口数": self.mimo_rx_ports.value(),
+            "MIMO逻辑流数": self.mimo_streams.value(), "MIMO距离": self.mimo_distance.value(),
+            "MIMO阵元间距": self.mimo_spacing.value(), "_mimo_params": deepcopy(self._mimo_extra),
             "带宽": self.bandwidth.value(),
             "载频": self.fc.value(),
             "数据源配置": self.bit_source.currentText(),
@@ -724,6 +838,26 @@ class ParameterConfigPage(WorkbenchPage):
             self._refresh_all()
 
     def _apply_params(self, params: dict[str, object]) -> None:
+        scheme = scheme_from_ui(params)
+        if scheme in SCHEMES and not scheme.endswith("soft_ldpc"):
+            scheme = "dualpol_6stream_soft_ldpc"
+        if scheme in SCHEMES:
+            cfg = preset(scheme)
+            defaults = {"链路模式": "MIMO-OFDM", "MIMO发射端口数": 4, "MIMO接收端口数": 4,
+                "MIMO逻辑流数": cfg["num_spatial_streams"], "带宽": 30., "载频": 1000., "采样率": 30000.,
+                "OFDM子载波数": "1024", "单帧OFDM符号数": 45, "CP长度": 32,
+                "块状导频索引": "[]", "过采样率": "1x", "调制方式": "256QAM",
+                "信道编码类型": "LDPC（1344,1440）" if scheme.endswith("soft_ldpc") else "无编码",
+                "_mimo_params": {k: cfg[k] for k in ("ldpc_max_iter", "ldpc_decode_algorithm", "ldpc_min_sum_alpha", "ldpc_llr_clip")}}
+            params = {**defaults, **params}
+        self._mimo_extra = deepcopy(params.get("_mimo_params", {}))
+        self.mimo_scheme.setCurrentText(UI_SCHEMES.get(scheme, UI_SCHEMES[LEGACY_SCHEME]))
+        ports = 4 if scheme in SCHEMES else 2
+        self.mimo_tx_ports.setValue(ports)
+        self.mimo_rx_ports.setValue(ports)
+        self.mimo_streams.setValue(6 if scheme in SCHEMES else ports)
+        self.mimo_distance.setValue(float(params.get("MIMO距离", params.get("mimo_distance_m", 10.))))
+        self.mimo_spacing.setValue(float(params.get("MIMO阵元间距", params.get("mimo_spacing_m", 0)) or 0))
         self._fixed_extra = deepcopy(params.get("_fixed_point", params.get("fixed_point", {})))
         numeric = self._fixed_extra
         fmt = numeric.get("default_format", {})

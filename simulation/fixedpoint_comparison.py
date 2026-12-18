@@ -228,6 +228,18 @@ def _run_link(params, stimulus, enable_fixed):
         params.update(large_scale_seed=stimulus.seed)
     context = FixedPointContext.from_params(params)
     context.stimulus = stimulus.channel
+    from utils.PolarizedMIMO import is_polarized
+    if is_polarized(params):
+        from simulation.PolarizedLink import run_polarized_link
+        result = run_polarized_link(params)
+        stages = {"tx.waveform": result["tx_signal"]["signal_stream"],
+                  "channel.output": result["rx_signal"]["signal_stream"],
+                  "rx.equalizer": result["rx_equalized"]["signal_stream"],
+                  "rx.llr": result["rx_llr"]["signal_stream"]}
+        return dict(metrics=result["comparison_metrics"], stages=stages, bits=result["information_bits"],
+                    decoded=result["rx_data"]["signal_stream"], symbols=result["tx_modulated"]["signal_stream"],
+                    context=context, report=context.report(),
+                    generated_channel=result["rx_signal"]["mimo_channel_frequency_response"])
     tx = THzTransmitter(params)
     signal = tx.run()
     from .fixedpoint_observations import observe_transmit_regions

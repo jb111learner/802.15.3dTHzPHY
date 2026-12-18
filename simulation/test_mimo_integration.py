@@ -65,6 +65,14 @@ def test_identity_noiseless_mimo_ofdm_has_zero_ber():
     assert receiver.rx_equalized["mimo_channel_nmse"] < 1e-20
 
 
+def test_four_by_four_four_stream_mmse_legacy_waveform_chain():
+    params = _integration_params(num_tx=4, num_rx=4, num_spatial_streams=4)
+    transmitter, _, receiver, decoded = _run_link(params)
+    np.testing.assert_array_equal(decoded["signal_stream"], transmitter.data_bits_dict["signal_stream"])
+    assert transmitter.tx_signal_dict["signal_stream"].shape[0] == 4
+    assert receiver.rx_equalized["mimo_channel_nmse"] < 1e-20
+
+
 def test_full_rank_frequency_selective_ideal_csi_has_zero_ber():
     params = _integration_params(
         enable_multipath=True,
@@ -297,7 +305,7 @@ def test_ui_measured_channel_mapping_applies_scene_rate_gi_and_mode():
     assert mapped["multipath_source"] == "measured"
     assert mapped["measured_channel_mode"] == "pdp_rayleigh"
     assert mapped["sample_rate"] == 30e9
-    assert mapped["oversampling"] == 1
+    assert mapped["oversampling"] == 4  # 实测信道同步重采样，保留用户选择。
     assert mapped["gi_length"] == 32
     assert mapped["enable_mimo"] is True
 
@@ -318,7 +326,7 @@ def test_ui_measured_channel_mapping_applies_scene_rate_gi_and_mode():
     assert mapped_siso["enable_mimo"] is False
     assert mapped_siso["link_mode"] == "ofdm"
     assert mapped_siso["sample_rate"] == 30e9
-    assert mapped_siso["oversampling"] == 1
+    assert mapped_siso["oversampling"] == 4
     assert mapped_siso["gi_length"] == 64
     params = PHYParams()
     manager = SimulationManager(base_params=params, save_plots=False)

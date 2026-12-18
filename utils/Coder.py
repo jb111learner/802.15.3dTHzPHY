@@ -584,7 +584,8 @@ class LDPCCoder:
                 from fixedpoint.kernels.ldpc import decode_block
                 hard_bits, posterior, used_iter, success = decode_block(self, block_llrs, ctx)
             else:
-                hard_bits, posterior, used_iter, success = self._decode_block(block_llrs)
+                fast = bool(self._get_param("ldpc_fast_decode",False))
+                hard_bits, posterior, used_iter, success = (self._decode_block_fast(block_llrs) if fast else self._decode_block(block_llrs))
             syndrome_weight = int(np.sum(self.syndrome(hard_bits)))
             decoded_blocks.append(hard_bits[self.info_positions])
             iterations.append(int(used_iter))
@@ -627,6 +628,49 @@ class LDPCCoder:
             "ldpc_internal_arithmetic": "operation" if integer else "float",
         }
         return decoded_bits, debug
+
+    def _decode_block_fast(self, llr_block):
+        """Opt-in vectorized flooding schedule, same edge order/clipping as reference."""
+        if not hasattr(self,"_fast_edge_tables"):
+            e = len(self.edge_var)
+            checks = np.full((self.r,max(map(len,self.check_edges))),e,dtype=int)
+            variables = np.full((self.n,max(map(len,self.var_edges))),e,dtype=int)
+            for row,edges in enumerate(self.check_edges):
+                checks[row,:len(edges)] = edges
+            for row,edges in enumerate(self.var_edges):
+                variables[row,:len(edges)] = edges
+            self._fast_edge_tables = checks,variables,np.array([len(v) for v in self.check_edges])
+        checks,variables,degrees = self._fast_edge_tables
+        llr = np.asarray(llr_block,dtype=float)
+        posterior = llr.copy()
+        v2c = llr[self.edge_var].copy()
+        hard = (posterior < 0).astype(np.uint8)
+        if np.all(self.syndrome(hard) == 0):
+            return hard,posterior,0,True
+        alpha = self.min_sum_alpha if self.decode_algorithm == "normalized_min_sum" else 1.
+        for iteration in range(1,self.max_iter+1):
+            signs = np.r_[np.where(v2c < 0,-1.,1.),1.][checks]
+            magnitude = np.r_[np.maximum(abs(v2c),1e-12),np.inf][checks]
+            first_index = np.argmin(magnitude,axis=1)
+            first = magnitude[np.arange(self.r),first_index]
+            remainder = magnitude.copy()
+            remainder[np.arange(self.r),first_index] = np.inf
+            second = np.where(degrees == 1,first,np.min(remainder,axis=1))
+            outgoing = np.broadcast_to(first[:,None],checks.shape).copy()
+            outgoing[np.arange(self.r),first_index] = second
+            outgoing = alpha*np.prod(signs,axis=1)[:,None]*signs*outgoing
+            c2v = np.empty(len(self.edge_var))
+            mask = checks != len(c2v)
+            c2v[checks[mask]] = outgoing[mask]
+            posterior = llr+np.sum(np.r_[c2v,0.][variables],axis=1)
+            v2c = posterior[self.edge_var]-c2v
+            if self.llr_clip > 0:
+                posterior = np.clip(posterior,-self.llr_clip,self.llr_clip)
+                v2c = np.clip(v2c,-self.llr_clip,self.llr_clip)
+            hard = (posterior < 0).astype(np.uint8)
+            if np.all(self.syndrome(hard) == 0):
+                return hard,posterior,iteration,True
+        return hard,posterior,self.max_iter,False
 
     def _decode_block(self, llr_block: np.ndarray):
         llr = np.asarray(llr_block, dtype=np.float64).ravel()

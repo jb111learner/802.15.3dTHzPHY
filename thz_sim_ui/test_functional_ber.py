@@ -97,13 +97,14 @@ def test_ber_options_cover_six_configs_plus_tbps05():
     assert [option["key"] for option in BER_CONFIG_OPTIONS] == [
         "64qam_ofdm", "16qam_ofdm", "64qam_sc", "16qam_sc",
         "64qam_ofdm_rs", "64qam_sc_rs", "tbps05",
+        "tbps1_dualpol", "tbps1_singlepol",
     ]
     # 六种配置的默认 SNR 范围与旧固定表一致；0.5Tbps 为 35～45 dB、步进 1 dB
     assert ber_option_snr_default("64qam_ofdm") == (14.0, 20.0, 1.0)
     assert ber_option_snr_default("16qam_ofdm") == (9.0, 14.0, 1.0)
     assert ber_option_snr_default("64qam_sc") == (12.0, 18.0, 1.0)
     assert ber_option_snr_default("16qam_sc") == (8.0, 13.0, 1.0)
-    assert ber_option_snr_default("64qam_ofdm_rs") == (19.0, 26.0, 1.0)
+    assert ber_option_snr_default("64qam_ofdm_rs") == (20.0, 26.0, 1.0)
     assert ber_option_snr_default("64qam_sc_rs") == (16.0, 22.0, 1.0)
     assert ber_option_snr_default("tbps05") == (30.0, 34.0, 1.0)
 
@@ -212,9 +213,12 @@ def test_ber_ui_is_last_option_and_builds_payload():
             "snr_min": 14.0,
             "snr_max": 20.0,
             "snr_step": 1.0,
-            "quick_max_bits": 3000000,
-            "quick_min_errors": 100,
+            "quick_max_bits": 40000000,
+            "quick_min_errors": 500,
             "random_seed": 2026,
+            "min_point_bits": 1000000, "min_point_runs": 20,
+            "min_error_frames": 20, "zero_error_bits": 10000000,
+            "numeric_mode": "浮点", "word_length": 24, "fractional_length": 18,
         }
         assert "64QAM OFDM LDPC" in page.ber_link_config.toPlainText()
         # 切换到 0.5Tbps 配置：显示实测信道说明且 SNR 范围恢复为 30～34 dB

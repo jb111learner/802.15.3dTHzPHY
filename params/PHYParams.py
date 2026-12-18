@@ -89,6 +89,11 @@ class PHYParams(BaseParams):
             "mimo_rician_k_db": 0.0,
             "mimo_guard_samples": 32,
             "mimo_sync_search_samples": 64,
+            "mimo_distance_m": 10.0,
+            "mimo_spacing_m": None,
+            "mimo_observation_batch": 128,
+            "mimo_use_numba": True,
+            "mimo_waveform_mode": False,
 
             # THz-MIMO 实测信道：确定性回放或由实测 PDP 驱动的 Rayleigh TDL。
             "multipath_source": "simulated",          # simulated / measured
@@ -115,6 +120,7 @@ class PHYParams(BaseParams):
             "ldpc_k": 336,                                                                          # Engineering LDPC information length
             "ldpc_matrix_type": "ieee802153d_1440",                                                 # engineering / ieee802153d_1440
             "ldpc_standard_rate": "14/15",                                                          # IEEE 802.15.3d LDPC rate: 14/15 / 11/15
+            "ldpc_fast_decode": False,                   # opt-in vectorized equivalent floating NMS
             "ldpc_rate11_direction": "minus_literal",                                               # 11/15: IEEE Equation 13-1 direction; plus_systematic_candidate is legacy compatibility only
             "ldpc_max_iter": 30,                                                                    # LDPC min-sum max iterations
             "ldpc_col_weight": 3,                                                                   # LDPC sparse A row weight
@@ -316,9 +322,13 @@ class PHYParams(BaseParams):
         num_streams = int(self.get("num_spatial_streams"))
         if min(num_tx, num_rx, num_streams) < 1:
             raise ValueError("MIMO 天线数和空间流数必须为正整数")
-        if num_streams > min(num_tx, num_rx):
+        from utils.PolarizedMIMO import is_polarized, validate as validate_polarized
+        polarized = is_polarized(self)
+        if polarized:
+            validate_polarized(self)
+        if num_streams > min(num_tx, num_rx) and not polarized:
             raise ValueError("num_spatial_streams 不能超过 min(num_tx, num_rx)")
-        if self.get("enable_mimo"):
+        if self.get("enable_mimo") and not polarized:
             if link_mode != "ofdm":
                 raise ValueError("当前 MIMO 实现仅支持 OFDM 链路")
             if num_streams != num_tx:

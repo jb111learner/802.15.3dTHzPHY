@@ -21,7 +21,10 @@ class BitStreamProcessor(FixedPointMixin):
         self.subframe_length = self.params.get("subframe_length")  # 数据子帧长度(symbols)
         self.NCBPS = self.params.get("NCBPS")  # 每符号比特数（1=BPSK,2=QPSK,3=8PSK,4=16QAM,6=64QAM）
         self.code_type = self.params.get("code_type")  # 编码类型 ("RS"或"LDPC")
-        if self.code_type == "RS":
+        if self.code_type == "NONE":
+            self.code_numerator = self.code_denominator = 1
+            self.code_rate = 1.
+        elif self.code_type == "RS":
             self.code_numerator = self.params.get("rs_packet_size")
             self.code_denominator = self.params.get("rs_packet_size") + self.params.get("rs_nsym")
             self.code_rate = self.code_numerator / self.code_denominator  # RS编码包大小
@@ -44,6 +47,9 @@ class BitStreamProcessor(FixedPointMixin):
             n_data_syms = self.params.get("subframe_ofdm_num") - n_pilots
             n_sc = self.params.get("subwave_num")
             symbol_bits = self.NCBPS * n_sc * n_data_syms
+            from utils.PolarizedMIMO import is_polarized
+            if is_polarized(self.params):
+                symbol_bits *= int(self.params.get("num_spatial_streams"))
         else:
             symbol_bits = self.NCBPS * self.subframe_length * self.subframe_num
         # 编码率按整数分子/分母精确计算单帧比特数，避免浮点除法把本应

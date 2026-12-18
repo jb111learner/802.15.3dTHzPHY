@@ -104,6 +104,11 @@ def _execute_batch_point(
         if value is not None and key in valid_keys:
             params._params[key] = value
 
+    from utils.PolarizedMIMO import is_polarized
+    if is_polarized(params):
+        from simulation.PolarizedLink import run_batch_point
+        return run_batch_point(params, snr, max_frames, min_independent_runs, min_errors, progress_callback)
+
     total_bits, total_errors, total_frames = 0, 0, 0
     tx = THzTransmitter(params)
     tx.run()
@@ -501,6 +506,8 @@ class BatchCompareThread(QThread):
                 sps = int(params.get("oversampling", 4) or 4)
                 preamble_len_sym = 3328 if params.get("Preamble_type", "short") == "short" else 5120
 
+            if tx_signal_dict.get("simulation_domain") == "frequency_equivalent":
+                preamble_len_sym = 0
             pskip = preamble_len_sym * sps
             payload = tx_signal[pskip:] if len(tx_signal) > pskip else tx_signal
             if len(payload) == 0:
@@ -619,11 +626,12 @@ class BatchCompareThread(QThread):
             fig.savefig(output_dir / "channel_spectrum.png", dpi=300, bbox_inches='tight')
             plt.close(fig)
 
-            constellation_window = min(1000, n)
-            constellation_signal = rx_signal[:constellation_window]
+            constellation_signal = rx_signal[:min(1000, n)]
+            if rx_signal_dict.get("simulation_domain") == "frequency_equivalent":
+                constellation_signal = np.asarray(rx_signal_dict["frequency_grid"])[:, :, 0, :].ravel()[:1000]
             fig = plt.figure(figsize=(6, 6))
             plt.scatter(np.real(constellation_signal), np.imag(constellation_signal), s=5, alpha=0.6, c=self._plot_colors[1])
-            plt.title('RX Constellation')
+            plt.title('RX physical-port frequency samples' if rx_signal_dict.get("simulation_domain") == "frequency_equivalent" else 'RX Constellation')
             plt.xlabel('Real')
             plt.ylabel('Imag')
             plt.grid(True, alpha=0.3)
@@ -670,8 +678,19 @@ class BatchCompareThread(QThread):
             plt.close('all')
             matplotlib.rcParams.update(matplotlib.rcParamsDefault)
 
+            if result.get("simulation_domain") == "frequency_equivalent":
+                eq = _plot_stream(select_rx_constellation_data(result).get("signal_stream", []))
+                fig, ax = plt.subplots(figsize=(5, 5))
+                ax.scatter(eq[:3000].real, eq[:3000].imag, s=3, alpha=.5)
+                ax.set(xlabel="I", ylabel="Q", title="Detected logical-stream constellation")
+                ax.axis("equal")
+                fig.tight_layout()
+                fig.savefig(output_dir / "rx_eq_constellation.png", dpi=300, bbox_inches="tight")
+                plt.close(fig)
+                return
+
             rx_signal_dict = result.get('rx_signal', {})
-            rx_matched_dict = result.get('rx_matched', {})
+            rx_matched_dict = result.get('rx_matched') or {}
             tx_signal_dict = result.get('tx_signal', {})
             tx_symbols = _plot_stream(result.get('tx_with_gi', {}).get('signal_stream', np.array([])))
 
@@ -1133,6 +1152,8 @@ class BackendService(QObject):
         if 'SNR' in ui_params and 'SNRdB' not in mapped_params:
             mapped_params['SNRdB'] = float(ui_params['SNR'])
 
+        from utils.PolarizedMIMO import map_ui_profile
+        mapped_params = map_ui_profile(ui_params, mapped_params)
         from simulation.fixedpoint_config_bridge import map_numeric_ui_parameters
         mapped_params.update(map_numeric_ui_parameters(ui_params, mapped_params))
         return mapped_params
@@ -1495,6 +1516,17 @@ class BackendService(QObject):
         )
         payload['actual_rate_bps'] = payload['raw_throughput_bps']
         payload['theoretical_net_rate_bps'] = payload['theoretical_rate_bps']
+        actual_result = result.get('result') or result
+        counts = actual_result.get('comparison_metrics')
+        if counts:
+            payload.update(total_bits=counts['bits'], total_errors=counts['bit_errors'],
+                           total_blocks=counts['blocks'], block_errors=counts['block_errors'], bler=counts['bler'],
+                           ber_interval=counts['ber_interval'])
+        for key in ('simulation_domain', 'mimo_scheme', 'model_assumptions', 'physical_ports', 'logical_streams',
+                    'nominal_phy_rate_bps', 'detection_seconds', 'snr_reference', 'mimo_ldpc_profile', 'spatial_positions', 'polarizations'):
+            value = metrics.get(key, actual_result.get(key))
+            if value is not None:
+                payload[key] = value
 
         with open(project_path / 'metrics.json', 'w', encoding='utf-8') as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -1522,6 +1554,8 @@ class BackendService(QObject):
             sps = int(params.get("oversampling", 4) or 4)
             preamble_len_sym = 3328 if params.get("Preamble_type", "short") == "short" else 5120
 
+        if tx_signal_dict.get("simulation_domain") == "frequency_equivalent":
+            preamble_len_sym = 0
         # payload only, normalize
         pskip = preamble_len_sym * sps
         payload = tx_signal[pskip:] if len(tx_signal) > pskip else tx_signal
@@ -1653,13 +1687,18 @@ class BackendService(QObject):
 
         # constellation (skip preamble)
         preamble_len_sym = 3328 if params.get("Preamble_type", "short") == "short" else 5120
+        if rx_signal_dict.get("simulation_domain") == "frequency_equivalent":
+            preamble_len_sym = 0
         pskip = preamble_len_sym * sps
         payload = rx_signal[pskip:] if len(rx_signal) > pskip else rx_signal
+        constellation = payload
+        if rx_signal_dict.get("simulation_domain") == "frequency_equivalent":
+            constellation = np.asarray(rx_signal_dict["frequency_grid"])[:, :, 0, :].ravel()
         fig, ax = plt.subplots(figsize=(5, 5))
-        n_cst = min(3000, len(payload))
-        ax.scatter(np.real(payload[:n_cst]), np.imag(payload[:n_cst]), s=3, alpha=0.5, c=color)
+        n_cst = min(3000, len(constellation))
+        ax.scatter(np.real(constellation[:n_cst]), np.imag(constellation[:n_cst]), s=3, alpha=0.5, c=color)
         ax.set_xlabel("I"); ax.set_ylabel("Q")
-        ax.set_title("RX constellation (payload)", fontsize=10, pad=4)
+        ax.set_title("RX physical-port frequency samples" if rx_signal_dict.get("simulation_domain") == "frequency_equivalent" else "RX constellation (payload)", fontsize=10, pad=4)
         ax.axis("equal")
         fig.tight_layout(); fig.savefig(output_dir / "channel_constellation.png", dpi=300, bbox_inches='tight'); plt.close(fig)
 

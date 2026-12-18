@@ -15,9 +15,12 @@ class Decoder(FixedReceiverMixin):
         self._init_fixed(params, "ldpc.llr")
         self.params = params
         self.code_type = self.params.get("code_type")   # 编码类型
-        if self.code_type not in ["RS", "LDPC"]:
-            raise ValueError("当前仅支持RS解码, LDPC解码")
-        if self.code_type == "RS":
+        if self.code_type not in ["RS", "LDPC", "NONE"]:
+            raise ValueError("当前仅支持 RS、LDPC 或 NONE（无编码）")
+        if self.code_type == "NONE":
+            self.decoder = None
+            self.nsym, self.packet_size, self.efficiency = 0, 1, 1.
+        elif self.code_type == "RS":
             self.decoder = RSCoder(self.params)
             self.nsym = self.decoder.nsym
             self.packet_size = self.decoder.packet_size
@@ -60,6 +63,12 @@ class Decoder(FixedReceiverMixin):
         self.sample_rate = data_dict["sample_rate_Hz"] * self.efficiency
         self.duration = data_dict["duration_seconds"]
         self.bit_length = data_dict["signal_length"] * self.efficiency
+        from utils.PolarizedMIMO import is_polarized
+        if is_polarized(self.params) and self.code_type == "LDPC":
+            coded_length = int(data_dict["signal_length"])
+            if coded_length % self.decoder.n:
+                raise ValueError("双极化接收比特数必须与 LDPC 码块对齐")
+            self.bit_length = coded_length//self.decoder.n*self.decoder.k
         self.padding_bit_num = data_dict["padding_bit_num"]   
 
     def decode(self, data_dict):
@@ -70,7 +79,10 @@ class Decoder(FixedReceiverMixin):
         self._verification_data(data_dict)
         llr = data_dict["signal_stream"]
         debug = None
-        if self.code_type == "RS":
+        if self.code_type == "NONE":
+            bits_encoded = (np.asarray(llr) < 0).astype(np.uint8)
+            self.fixed_context.record_coverage("rx.uncoded_decision", "bit_exact", "LLR sign decision")
+        elif self.code_type == "RS":
             if self.decode_mode == "hard":
                 bits_encoded = self.decoder.decode(llr, int(self.bit_length))
             elif self.decode_mode == "chase":

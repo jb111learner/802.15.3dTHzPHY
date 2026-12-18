@@ -65,6 +65,13 @@ class MIMOChannel(FixedPointMixin):
         if num_taps - 1 > int(self.params.get("gi_length")):
             raise ValueError("MIMO 信道最大整数时延不能超过 gi_length")
 
+        if model in {"dualpol_los", "singlepol_los"}:
+            from utils.PolarizedMIMO import channel_and_precoder
+            center = channel_and_precoder(self.params)[0][self.nfft//2]
+            delays = np.exp(-np.arange(num_taps, dtype=float))
+            delays /= np.linalg.norm(delays)
+            return center[..., None]*delays
+
         if model == "identity":
             taps = np.zeros((self.num_rx, self.num_tx, num_taps), dtype=np.complex128)
             for index in range(min(self.num_rx, self.num_tx)):

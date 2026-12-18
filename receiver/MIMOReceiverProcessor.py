@@ -22,7 +22,8 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
         self.nfft = int(self.frame["nfft"])
         self.cp_length = int(self.frame["cp_length"])
         self.block_length = int(self.frame["block_length"])
-        self.detector = MIMODetector(params.get("mimo_detector", "mmse"), params=params)
+        self.waveform_soft = bool(params.get("mimo_waveform_mode", False))
+        self.detector = MIMODetector("mmse" if self.waveform_soft else params.get("mimo_detector", "mmse"), params=params)
         self.channel_estimator = MIMOChannelEstimator(params)
         self.layer_demapper = MIMOLayerDemapper(params)
 
@@ -72,6 +73,17 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
         )
         if maximum < 0:
             raise ValueError("接收信号短于 MIMO 同步符号")
+        if self.waveform_soft:
+            maximum = min(maximum, received.shape[1]-2*self.block_length)
+            if self._fixed_enabled(mid) and self.fixed_context.arithmetic_level(mid) == "operation":
+                return self._integer_repeated_sync(received,template,maximum)
+            metrics = np.zeros(maximum+1)
+            for offset in range(maximum+1):
+                first = received[:, offset:offset+self.block_length]
+                second = received[:, offset+self.block_length:offset+2*self.block_length]
+                coherence = abs(np.vdot(first, second))**2/(np.vdot(first,first).real*np.vdot(second,second).real+1e-30)
+                metrics[offset] = np.sum(abs(first@np.conj(template))**2)*coherence
+            return int(np.argmax(metrics)), metrics
         if self._fixed_enabled(mid) and self.fixed_context.arithmetic_level(mid) == "operation":
             ctx = self.fixed_context
             correlations = np.asarray([
@@ -90,6 +102,27 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
             metrics[offset] = np.sum(np.abs(correlations) ** 2)
         metrics = self.fixed_context.quantize(metrics, mid, role="accumulator")
         return int(np.argmax(metrics)), metrics
+
+    def _integer_repeated_sync(self,received,template,maximum):
+        """Batch independent offsets, preserving scalar per-offset summation order."""
+        ctx,mid = self.fixed_context,"mimo.rx.synchronization"
+        first = np.stack([received[:,o:o+self.block_length].reshape(-1) for o in range(maximum+1)],axis=1)
+        second = np.stack([received[:,o+self.block_length:o+2*self.block_length].reshape(-1) for o in range(maximum+1)],axis=1)
+        cross = ctx.sum(ctx.mul(np.conj(first),second,mid,role="product"),mid,role="accumulator",input_role="product",axis=0)
+        e1 = np.real(ctx.sum(ctx.mul(first,np.conj(first),mid,role="product"),mid,role="denominator",input_role="product",axis=0))
+        e2 = np.real(ctx.sum(ctx.mul(second,np.conj(second),mid,role="product"),mid,role="denominator",input_role="product",axis=0))
+        denominator = ctx.mul(e1,e2,mid,role="denominator",a_role="denominator",b_role="denominator")
+        cross_power = np.real(ctx.mul(cross,np.conj(cross),mid,role="denominator",a_role="accumulator",b_role="accumulator"))
+        coherence = ctx.div(cross_power,np.where(denominator>0,denominator,1.),mid,role="weight",a_role="denominator",b_role="denominator")
+        products = ctx.mul(first.reshape(self.num_rx,self.block_length,-1),np.conj(template)[None,:,None],mid,
+                           role="accumulator",b_role="coefficient")
+        correlation = ctx.sum(products,mid,role="accumulator",input_role="accumulator",axis=1)
+        power = np.real(ctx.mul(correlation,np.conj(correlation),mid,role="product",a_role="accumulator",b_role="accumulator"))
+        total = ctx.sum(power,mid,role="accumulator",input_role="product",axis=0)
+        metrics = ctx.mul(total,coherence,mid,role="accumulator",a_role="accumulator",b_role="weight")
+        metrics = np.where(denominator>0,metrics,0.)
+        ctx.record_coverage(mid,"operation","integer repeated-sync coherence, template correlation and normalized metric; independent offsets batched")
+        return int(np.argmax(metrics)),metrics
 
     def _estimate_and_compensate_cfo(self, received, sync_offset, sample_rate):
         mid = "mimo.rx.cfo"
@@ -128,6 +161,7 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
             self.num_rx, count, self.block_length
         )
         without_cp = blocks[..., self.cp_length:]
+        self.fixed_context.observe("mimo.rx.cp_removed", without_cp)
         if self._fixed_enabled("mimo.rx.fft"):
             return self.fixed_context.fft(without_cp, "mimo.rx.fft", axis=-1)
         result = np.fft.fft(without_cp, axis=-1)
@@ -157,6 +191,7 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
 
         # 首帧同步（其余帧按等长帧结构顺延定位）
         sync_offset, sync_metric = self._detect_sync(received)
+        self.fixed_context.observe("mimo.rx.sync_metric", sync_metric)
         timing_shift = sync_offset - guard_length
 
         true_channel = signal_dict.get("mimo_channel_frequency_response")
@@ -181,6 +216,8 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
         # 注意：_detect_sync 定位的是 SYNC 块（含 CP）起点，帧起点在其前
         # guard_length 个样点处；后续帧按等长帧结构顺延。
         recovered_frames = []
+        joint_llrs = []
+        detection_seconds = 0.
         post_vars = []
         cfo_list = []
         channel_estimates = []
@@ -195,12 +232,16 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
                     f"实际仅 {received.shape[1]} 个"
                 )
             frame_signal = received[:, frame_start:frame_end]
+            self.fixed_context.observe("mimo.rx.frame_aligned", frame_signal)
 
             # 帧内 CFO（两个重复 SYNC 的相位差）
             compensated, cfo_frame = self._estimate_and_compensate_cfo(
                 frame_signal, guard_length, sample_rate
             )
             cfo_list.append(cfo_frame)
+            self.fixed_context.observe("mimo.rx.cfo_estimate", cfo_frame)
+            if self.params.get("enable_cfo_compensation", False):
+                self.fixed_context.observe("mimo.rx.cfo_compensated", compensated)
 
             # 帧内噪声方差（SYNC 重复块差分）
             sync_frequency = self._extract_fft_blocks(
@@ -222,6 +263,7 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
                 )
 
             # 帧内训练符号 → LS 信道估计
+            self.fixed_context.observe("mimo.rx.noise_variance", noise_frequency)
             training_start = guard_length + 2 * self.block_length
             training = self._extract_fft_blocks(
                 compensated, training_start, self.num_tx
@@ -242,6 +284,7 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
             received_data = self._extract_fft_blocks(
                 compensated, data_start, num_data_per_frame
             )
+            self.fixed_context.observe("mimo.rx.data_fft", received_data)
             if noise_frequency_known is not None:
                 detector_noise = max(
                     float(noise_frequency_known) * self.nfft, 0.0
@@ -254,9 +297,31 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
             else:
                 detector_noise = 0.0 if zf_mode else max(noise_frequency, 0.0)
 
+            if self.waveform_soft:
+                from receiver.PolarizedDetector import PolarizedDetector
+                from utils.PolarizedMIMO import channel_and_precoder
+                h = detection_channel.transpose(2, 0, 1).copy()
+                # Known ideal H/V isolation: LS noise on cross-polar training
+                # coefficients is not an additional physical coupling path.
+                from utils.PolarizedMIMO import is_singlepol
+                if not is_singlepol(self.params):
+                    h[:, ::2, 1::2] = 0
+                    h[:, 1::2, ::2] = 0
+                detected, llrs, detector_diagnostics = PolarizedDetector(self.params).detect(
+                    received_data.transpose(2, 0, 1)[None], h,
+                    channel_and_precoder(self.params)[1], detector_noise)
+                self.fixed_context.observe("mimo.rx.detected", detected)
+                recovered_frames.append(detected[0].transpose(2, 0, 1).reshape(-1))
+                self.fixed_context.observe("mimo.rx.demapped", recovered_frames[-1])
+                joint_llrs.append(llrs.transpose(0, 2, 1, 3, 4).reshape(-1))
+                detection_seconds += detector_diagnostics["detection_seconds"]
+                post_vars.append(detector_noise)
+                continue
+
             detected, detector_diagnostics = self.detector.detect(
                 received_data, detection_channel, detector_noise
             )
+            self.fixed_context.observe("mimo.rx.detected", detected)
             layers = []
             for stream_index, length in enumerate(self.frame["layer_lengths"]):
                 layer = detected[stream_index].reshape(-1)[:int(length)] / tx_scale
@@ -269,6 +334,7 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
                     layers, self.frame["original_symbol_count"]
                 )
             )
+            self.fixed_context.observe("mimo.rx.demapped", recovered_frames[-1])
             if self._fixed_enabled("mimo.rx.layer_demap"):
                 self.fixed_context.record_coverage("mimo.rx.layer_demap", "bit_exact", "interleaved layer sample selection")
 
@@ -337,6 +403,10 @@ class MIMOReceiverProcessor(FixedReceiverMixin):
             "detector_diagnostics": detector_diagnostics,
         }
         self.equalized = output
+        if self.waveform_soft:
+            output["joint_llrs"] = np.concatenate(joint_llrs)
+            output["detector_diagnostics"]["detection_seconds"] = detection_seconds
+        output["synchronization_performed"] = True
         self.compensated_signal = dict(signal_dict)
         self.compensated_signal["signal_stream"] = received
         self.compensated_signal["mimo_sync_offset"] = sync_offset

@@ -22,16 +22,19 @@ def fixed_matmul(a, b, target, event=None):
     real = np.zeros(shape, dtype=np.int64)
     complex_result = a.imag is not None or b.imag is not None
     imag = np.zeros(shape, dtype=np.int64) if complex_result else None
+    if not shape[0] or not shape[1]:
+        return FixedPointArray(real,target,imag)
     for row in range(shape[0]):
-        for column in range(shape[1]):
-            acc = FixedPointArray(np.asarray(0, dtype=np.int64), target,
-                                  np.asarray(0, dtype=np.int64) if complex_result else None)
-            for inner in range(a.shape[1]):
-                product = ar.mul(_item(a, (row, inner)), _item(b, (inner, column)), target, event)
-                acc = ar.add(acc, product, target, event)
-            real[row, column] = acc.real
-            if imag is not None:
-                imag[row, column] = 0 if acc.imag is None else acc.imag
+        # Columns are independent. Vectorize them while keeping the exact same
+        # inner-product order and rounding/saturation after EACH multiply/add.
+        acc = FixedPointArray(np.zeros(shape[1],dtype=np.int64),target,
+                              np.zeros(shape[1],dtype=np.int64) if complex_result else None)
+        for inner in range(a.shape[1]):
+            product = ar.mul(_item(a,(row,inner)),_item(b,(inner,slice(None))),target,event)
+            acc = ar.add(acc,product,target,event)
+        real[row] = acc.real
+        if imag is not None:
+            imag[row] = 0 if acc.imag is None else acc.imag
     return FixedPointArray(real, target, imag)
 
 
